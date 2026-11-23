@@ -20,18 +20,6 @@ def event(text, x=118, y=389, start="0:00:01.00", end="0:00:04.00", tags=""):
     return f"Dialogue: 0,{start},{end},Default,,0,0,0,," + rf"{{\an7}}{{\pos({x},{y})}}{{\fsp4}}{{\bord3}}" + tags + text
 
 
-def playback_event(line, height=540):
-    sizes = [float(n) for n in re.findall(r"\\fs([\d.]+)", line)]
-    size = sizes[-1] if sizes else 36.0
-    display_size = size if sizes else 38 * height / 720
-    adjustment = size - display_size * 0.8
-    return re.sub(
-        r"\\fsp([\d.]+)",
-        lambda match: rf"\fsp{float(match.group(1)) + adjustment:g}",
-        line,
-    )
-
-
 def layout_for(tmp_path, events, height=540):
     p = tmp_path / "test.orig.ass"
     p.write_text(HEADER.replace("PlayResY: 540", f"PlayResY: {height}") + "\n".join(events) + "\n")
@@ -57,26 +45,54 @@ def test_empty_caption_track_raises_distinct_empty_error(tmp_path):
     assert issubclass(EmptyAribLayoutError, LayoutError)
 
 
-def test_preserves_source_events_and_places_chinese_between_rows(tmp_path):
+def test_moves_upper_row_and_uses_one_chinese_size_for_stacked_rows(tmp_path):
     originals = [event("どうして", tags=r"{\1c&H00ffff&}"), event("絶対 駄目よ｡", x=158, y=449)]
     layout = layout_for(tmp_path, originals)
     out = tmp_path / "bilingual.ass"
     layout.write(translations(layout, ["为什么", "绝对不行。"]), out, "PingFang SC")
     text = out.read_text(encoding="utf-8-sig")
-    for source in originals:
-        assert playback_event(source) in text
-    assert "PlayResX: 960" in text and "Style: Default,sans-serif,28.5," in text
-    assert r"\pos(118,420.5)" in text
-    assert r"\pos(158,480.5)" in text
+    assert originals[0].replace(r"\pos(118,389)", r"\pos(118,3)") in text
+    assert originals[1].replace(r"\pos(158,449)", r"\pos(158,70)") in text
+    assert layout.events == originals
+    assert "PlayResX: 960" in text and "Style: Default,sans-serif,36," in text
+    assert r"\pos(118,42)\fs24.00" in text
+    assert r"\pos(158,109)\fs24.00" in text
     chinese = [l for l in text.splitlines() if l.startswith("Dialogue: 1,")]
     assert len(chinese) == 2
     assert all(
         "0:00:01.00,0:00:04.00,AribTranslation" in l for l in chinese
     )
-    size = float(re.search(r"\\fs([\d.]+)", chinese[0]).group(1))
-    assert size == 24
-    assert 389 + 28.5 < 420.5
-    assert 420.5 + size + 1 < 449
+    sizes = [float(re.search(r"\\fs([\d.]+)", line).group(1)) for line in chinese]
+    assert sizes == [24, 24]
+    assert 42 + sizes[0] + 1 < 70
+
+
+def test_translation_overlay_shares_size_without_moving_embedded_japanese(tmp_path):
+    layout = layout_for(tmp_path, [event("上の行"), event("下の行", x=158, y=449)])
+    out = tmp_path / "translation.ass"
+    layout.write(
+        translations(layout, ["上一行", "下一行"]), out, "PingFang SC", include_source=False,
+    )
+    chinese = [line for line in out.read_text(encoding="utf-8-sig").splitlines()
+               if line.startswith("Dialogue: 1,")]
+    sizes = [float(re.search(r"\\fs([\d.]+)", line).group(1)) for line in chinese]
+    assert sizes == [24, 24]
+    assert r"\pos(118,49)" in chinese[0]
+    assert r"\pos(158,109)" in chinese[1]
+
+
+def test_stacked_rows_also_share_width_limited_translation_size(tmp_path):
+    originals = [event("上", x=700), event("下", x=700, y=449)]
+    layout = layout_for(tmp_path, originals)
+    out = tmp_path / "bilingual.ass"
+    layout.write(
+        translations(layout, ["短", "这是一句需要明显缩小才能放进剩余宽度的中文翻译"]),
+        out, "PingFang SC",
+    )
+    chinese = [line for line in out.read_text(encoding="utf-8-sig").splitlines()
+               if line.startswith("Dialogue: 1,")]
+    sizes = [float(re.search(r"\\fs([\d.]+)", line).group(1)) for line in chinese]
+    assert sizes[0] == sizes[1] < 24
 
 
 def test_ruby_preserved_without_duplicate_translation_and_color_runs_joined(tmp_path):
@@ -87,9 +103,9 @@ def test_ruby_preserved_without_duplicate_translation_and_color_runs_joined(tmp_
     out = tmp_path / "bilingual.ass"
     layout.write(translations(layout, ["是名字。"]), out, "PingFang SC")
     text = out.read_text(encoding="utf-8-sig")
-    assert playback_event(ruby) in text
-    assert r"{\fs18}なまえ" in text and r"\fsp7.6" in text
-    assert all(playback_event(source) in text for source in originals[1:])
+    assert ruby.replace(r"\pos(118,359)", r"\pos(118,10)") in text
+    assert r"{\fs18}なまえ" in text and r"\fsp4" in text
+    assert all(source.replace(",389)", ",40)") in text for source in originals[1:])
 
 
 def test_literal_angle_brackets_and_repeated_broadcast_rows_are_retained(tmp_path):
@@ -113,13 +129,13 @@ def test_long_translation_shrinks_and_escapes_override_injection(tmp_path):
     assert r"\pos(0,0)" not in last and r"\N" not in last
 
 
-def test_no_room_fails_without_overwriting_existing_output(tmp_path):
-    layout = layout_for(tmp_path, [event("上の行"), event("下の行", y=430)])
+def test_bottom_caption_moves_to_top_with_translation(tmp_path):
+    layout = layout_for(tmp_path, [event("画面下端", y=520)])
     out = tmp_path / "bilingual.ass"
-    out.write_text("existing output")
-    with pytest.raises(LayoutError, match="Not enough space"):
-        layout.write(translations(layout, ["上一行", "下一行"]), out, "PingFang SC")
-    assert out.read_text() == "existing output"
+    layout.write(translations(layout, ["画面底部"]), out, "PingFang SC")
+    text = out.read_text(encoding="utf-8-sig")
+    assert r"\pos(118,10)" in text
+    assert r"\pos(118,49)\fs24.00" in text
 
 
 def test_side_by_side_caption_does_not_block_translation(tmp_path):
@@ -136,8 +152,10 @@ def test_side_by_side_caption_does_not_block_translation(tmp_path):
         "PingFang SC",
     )
     text = out.read_text(encoding="utf-8-sig")
-    assert r"\pos(190,450.5)\fs24.00\q2}又不是没有嘛，对吧？" in text
-    assert all(playback_event(line) in text for line in originals)
+    assert r"\pos(190,109)\fs24.00\q2}又不是没有嘛，对吧？" in text
+    assert originals[0].replace(r"\pos(170,359)", r"\pos(170,3)") in text
+    assert originals[1].replace(r"\pos(190,419)", r"\pos(190,70)") in text
+    assert originals[2].replace(r"\pos(630,449)", r"\pos(630,100)") in text
 
 
 def test_ruby_between_rows_does_not_block_translation(tmp_path):
@@ -153,10 +171,13 @@ def test_ruby_between_rows_does_not_block_translation(tmp_path):
     out = tmp_path / "bilingual.ass"
     layout.write(translations(layout, ["给恋人", "我什么都能买给你。"]), out, "PingFang SC")
     text = out.read_text(encoding="utf-8-sig")
-    assert "给恋人" in text and all(playback_event(line) in text for line in originals)
+    assert "给恋人" in text
+    assert originals[0].replace(r"\pos(190,389)", r"\pos(190,3)") in text
+    assert originals[1].replace(r"\pos(350,419)", r"\pos(350,40)") in text
+    assert originals[2].replace(r"\pos(230,449)", r"\pos(230,70)") in text
 
 
-def test_ruby_spacing_preserves_arib_character_grid(tmp_path):
+def test_source_and_ruby_spacing_preserve_arib_character_grid(tmp_path):
     originals = [
         event("とう", x=450, y=359, tags=r"{\fs18}{\fsp2}"),
         event("よっしゃ お義父さんのために", x=210, y=389),
@@ -167,9 +188,10 @@ def test_ruby_spacing_preserves_arib_character_grid(tmp_path):
     layout.write(translations(layout, ["好嘞，为了岳父", "唱首歌吧"]), out, "PingFang SC")
     text = out.read_text(encoding="utf-8-sig")
     assert layout.events == originals
-    assert r"\pos(450,359)}{\fsp7.6}{\bord3}{\fs18}{\fsp5.6}とう" in text
-    assert text.count(r"\fsp17.2") == 2
-    assert all(playback_event(line) in text for line in originals)
+    assert r"\pos(450,3)}{\fsp4}{\bord3}{\fs18}{\fsp2}とう" in text
+    assert originals[1].replace(r"\pos(210,389)", r"\pos(210,33)") in text
+    assert originals[2].replace(r"\pos(230,449)", r"\pos(230,100)") in text
+    assert text.count(r"\fsp4") == 3
 
 
 @pytest.mark.parametrize("bad", [
@@ -238,8 +260,9 @@ def test_arib_display_canvas_prevents_anamorphic_video_stretch(tmp_path, include
     assert "LayoutResX: 960\nLayoutResY: 540" in text
     assert "PlayResX: 960" in text and "PlayResY: 540" in text
     assert layout.header == original_header
-    assert r"\pos(118,420.5)" in text
-    assert (playback_event(layout.events[0]) in text) == include_source
+    assert r"\pos(118,49)" in text
+    moved_source = layout.events[0].replace(r"\pos(118,389)", r"\pos(118,10)")
+    assert (moved_source in text) == include_source
 
 
 @pytest.mark.parametrize("backcolour", ["&H0", "&H00000000", "&H7F000000", "&HFF000000"])
@@ -257,7 +280,9 @@ def test_background_default_is_translucent_and_explicit_alphas_survive(tmp_path,
     text = out.read_text(encoding="utf-8-sig")
     source_style = next(line for line in text.splitlines() if line.startswith("Style: Default,"))
     assert source_style.split(",")[6] == "&H80000000"
-    assert all(playback_event(line) in text for line in originals)
+    assert originals[0].replace(r"\pos(118,389)", r"\pos(118,3)") in text
+    assert originals[1].replace(r"\pos(158,449)", r"\pos(158,70)") in text
+    assert originals[2].replace(r"\pos(118,389)", r"\pos(118,10)") in text
     assert layout.header == original_header
     translated_style = next(line for line in text.splitlines() if line.startswith("Style: AribTranslation,"))
     assert translated_style.split(",")[6] == "&H00000000"
@@ -277,8 +302,8 @@ def test_translucent_background_preserves_other_style_settings(name, backcolour,
     assert translucent_arib_background(header, fmt) == header
 
 
-@pytest.mark.parametrize("height,expected_size", [(540, 28.5), (480, 38 * 480 / 720)])
-def test_source_font_matches_embedded_mpv_size_with_grid_spacing(tmp_path, height, expected_size):
+@pytest.mark.parametrize("height", [540, 480])
+def test_source_font_and_grid_spacing_match_broadcast_ass(tmp_path, height):
     originals = [event("なまえ", y=359, tags=r"{\fs18}"), event("名前")]
     layout = layout_for(tmp_path, originals, height=height)
     original_header = list(layout.header)
@@ -286,17 +311,19 @@ def test_source_font_matches_embedded_mpv_size_with_grid_spacing(tmp_path, heigh
     layout.write(translations(layout, ["名字"]), out, "PingFang SC")
     lines = out.read_text(encoding="utf-8-sig").splitlines()
     source = next(line for line in lines if line.startswith("Style: Default,"))
-    assert float(source.split(",")[2]) == pytest.approx(expected_size, abs=0.0001)
+    assert float(source.split(",")[2]) == 36
     assert source.split(",")[6] == "&H80000000"
-    assert all(playback_event(line, height) in lines for line in originals)
+    top = height / 54
+    assert originals[0].replace(",359)", f",{top:g})") in lines
+    assert originals[1].replace(",389)", f",{top + 30:g})") in lines
     assert layout.header == original_header
     translation = next(line for line in lines if line.startswith("Dialogue: 1,"))
-    expected_y = 389 + expected_size + max(2, height / 180)
+    expected_y = top + 30 + 36 + max(2, height / 180)
     translation_size = height * 24 / 540
     assert rf"\pos(118,{expected_y:g})\fs{translation_size:.2f}" in translation
 
 
-def test_source_font_adjustment_is_idempotent_and_preserves_custom_styles(tmp_path):
+def test_background_normalization_is_idempotent_and_preserves_custom_styles(tmp_path):
     from media_subtitler.ass_layout import arib_playback_header
 
     layout = layout_for(tmp_path, [event("はい", tags=r"{\fs42}")])
@@ -308,5 +335,5 @@ def test_source_font_adjustment_is_idempotent_and_preserves_custom_styles(tmp_pa
         assert any(line.startswith("Style: " + style) for line in result)
     out = tmp_path / "bilingual.ass"
     layout.write(translations(layout, ["是的"]), out, "PingFang SC")
-    assert playback_event(layout.events[0]) in out.read_text(encoding="utf-8-sig")
-    assert r"\pos(118,434)\fs24.00" in out.read_text(encoding="utf-8-sig")
+    assert layout.events[0].replace(r"\pos(118,389)", r"\pos(118,10)") in out.read_text(encoding="utf-8-sig")
+    assert r"\pos(118,55)\fs24.00" in out.read_text(encoding="utf-8-sig")

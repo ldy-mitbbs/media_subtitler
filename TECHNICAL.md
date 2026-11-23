@@ -94,6 +94,9 @@ def process(self, media_path, ...):
 - **`_transcribe_with_faster_whisper()`**: 调用 `faster-whisper` Python 库。支持 `language_hint` 参数，会自动探测语言并返回 `(segments, detected_language)`。
 - **`_transcribe_with_whispercpp()`**: 调用外部 `whisper-cli` 命令行工具。先用 `ffmpeg` 提取 16kHz mono WAV，再执行 whisper.cpp。解析其 JSON 输出生成 segments。
 - **`_transcribe_with_qwen3_asr()`**: 调用 `qwen-asr`，默认使用 `Qwen3-ASR-1.7B` 和 `Qwen3-ForcedAligner-0.6B`，将对齐后的字/词时间戳合并为字幕 cues；禁用对齐模型时按分句估算时间。
+- **`_transcribe_with_reazonspeech()`**: 调用 ReazonSpeech K2 v2 日语模型，使用 VAD 将长音频分成最长 25 秒的片段，并将带时间戳的 subwords 合并为字幕 cues。仅支持日语，支持 CoreML、CUDA 和 CPU。
+- **`kotoba-whisper`**: 复用 `_transcribe_with_faster_whisper()` 和官方 `kotoba-whisper-v2.0-faster` CTranslate2 权重，不包含 v2.2 的额外后处理。
+- **`_transcribe_with_openrouter()`**: 调用 OpenRouter `/audio/transcriptions`，请求 `verbose_json` 和 segment 时间戳；Deepgram 使用固定语言 hint 或 `multi` 自动模式。
 
 **关键处理：编码回退与 mojibake 修复**
 

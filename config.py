@@ -65,6 +65,8 @@ def _seed_settings_from_env():
         "ASR_COMPUTE_TYPE",
         "QWEN_ASR_CHUNK_SECONDS",
         "QWEN_ASR_FORCED_ALIGNER",
+        "REAZON_PRECISION",
+        "REAZON_MAX_CHUNK_SECONDS",
         "WHISPER_BACKEND",
         "WHISPER_MODEL",
         "WHISPER_DEVICE",
@@ -205,6 +207,10 @@ class Config:
     QWEN_ASR_CHUNK_SECONDS = _get_setting_int(SETTINGS, "QWEN_ASR_CHUNK_SECONDS", 90)
     QWEN_ASR_FORCED_ALIGNER = _get_setting(
         SETTINGS, "QWEN_ASR_FORCED_ALIGNER", "Qwen/Qwen3-ForcedAligner-0.6B"
+    )
+    REAZON_PRECISION = _get_setting(SETTINGS, "REAZON_PRECISION", "fp32")
+    REAZON_MAX_CHUNK_SECONDS = _get_setting_int(
+        SETTINGS, "REAZON_MAX_CHUNK_SECONDS", 25
     )
     # Backward-compatible aliases for older code and existing settings.
     WHISPER_BACKEND = ASR_BACKEND

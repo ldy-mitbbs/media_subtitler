@@ -36,6 +36,19 @@ except ImportError:  # pragma: no cover - optional dep
     torch = None
     Qwen3ASRModel = None
 
+try:
+    from reazonspeech.k2.asr import (
+        audio_from_numpy as reazon_audio_from_numpy,
+        audio_from_path as reazon_audio_from_path,
+        load_model as reazon_load_model,
+        transcribe as reazon_transcribe,
+    )
+except ImportError:  # pragma: no cover - optional dep
+    reazon_audio_from_numpy = None
+    reazon_audio_from_path = None
+    reazon_load_model = None
+    reazon_transcribe = None
+
 
 # Keep Metal model creation and inference on the same thread across Flask jobs.
 _QWEN_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qwen-asr")
@@ -592,8 +605,8 @@ LayoutResY: {play_res_y}
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Source,{source_font},{source_font_size},&H00F7DFA6,&H000000FF,&H00131313,&H99000000,0,0,0,0,100,100,0,0,1,2,0,2,{horizontal_margin},{horizontal_margin},{vertical_margin},1
-Style: Translation,{translation_font},{translation_font_size},&H00FFFFFF,&H000000FF,&H00131313,&H99000000,0,0,0,0,100,100,0,0,1,2,0,2,{horizontal_margin},{horizontal_margin},{vertical_margin},1
+Style: Source,{source_font},{source_font_size},&H00F7DFA6,&H000000FF,&H00131313,&H99000000,0,0,0,0,100,100,0,0,1,2,0,8,{horizontal_margin},{horizontal_margin},{vertical_margin},1
+Style: Translation,{translation_font},{translation_font_size},&H00FFFFFF,&H000000FF,&H00131313,&H99000000,0,0,0,0,100,100,0,0,1,2,0,8,{horizontal_margin},{horizontal_margin},{vertical_margin},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -733,6 +746,16 @@ class SubtitlePipeline:
         self.asr_model_name = self._config_text(
             config, "ASR_MODEL", "WHISPER_MODEL", default="large-v3"
         )
+        if (
+            self.asr_backend.strip().lower() in {"reazonspeech-k2", "reazonspeech", "reazon"}
+            and not self.asr_model_name.startswith("reazon-research/")
+        ):
+            self.asr_model_name = "reazon-research/reazonspeech-k2-v2"
+        if (
+            self.asr_backend.strip().lower() in {"kotoba-whisper", "kotoba"}
+            and not self.asr_model_name.startswith("kotoba-tech/")
+        ):
+            self.asr_model_name = "kotoba-tech/kotoba-whisper-v2.0-faster"
         self.asr_device = self._config_text(
             config, "ASR_DEVICE", "WHISPER_DEVICE", default="auto"
         )
@@ -761,6 +784,10 @@ class SubtitlePipeline:
         ) or None
         if str(self.qwen_asr_forced_aligner).lower() in {"none", "off", "disabled"}:
             self.qwen_asr_forced_aligner = None
+        self.reazon_precision = str(config.get("REAZON_PRECISION", "fp32") or "fp32")
+        self.reazon_max_chunk_seconds = int(
+            config.get("REAZON_MAX_CHUNK_SECONDS", 25) or 25
+        )
         self.gpu_base_url = str(config.get("GPU_BASE_URL", "") or "").rstrip("/").rstrip(":")
         self.remote_whisper_base_url = (
             str(config.get("REMOTE_WHISPER_BASE_URL", "") or "").rstrip("/")
@@ -976,7 +1003,13 @@ class SubtitlePipeline:
                 if not segments:
                     raise RuntimeError("No speech segments detected")
 
-                transcript_source = backend if backend in {"qwen3-asr", "mlx-qwen3-asr"} else "whisper"
+                transcript_source = (
+                    backend
+                    if backend in {
+                        "qwen3-asr", "mlx-qwen3-asr", "reazonspeech-k2", "kotoba-whisper", "openrouter"
+                    }
+                    else "whisper"
+                )
                 write_srt(segments, original_srt)
 
         normalized_lang = (source_language or "unknown").strip().lower()
@@ -1067,7 +1100,7 @@ class SubtitlePipeline:
 
         return result
 
-    # ------------------------------------------------------------------ whisper
+    # ------------------------------------------------------------------ ASR
 
     def _resolve_backend(self):
         backend = (self.asr_backend or "faster-whisper").strip().lower()
@@ -1081,6 +1114,10 @@ class SubtitlePipeline:
             return backend
         if backend in {"qwen3-asr", "qwen-asr", "qwen3_asr", "qwen_asr"}:
             return "qwen3-asr"
+        if backend in {"reazonspeech-k2", "reazonspeech", "reazon"}:
+            return "reazonspeech-k2"
+        if backend in {"kotoba-whisper", "kotoba"}:
+            return "kotoba-whisper"
         if backend == "openai":
             return "openai"
         if backend == "openrouter":
@@ -1102,9 +1139,144 @@ class SubtitlePipeline:
             method = (self._transcribe_with_mlx_qwen3_asr if backend == "mlx-qwen3-asr"
                       else self._transcribe_with_qwen3_asr)
             return _QWEN_EXECUTOR.submit(method, media_path, progress_cb, language_hint).result()
+        if backend == "reazonspeech-k2":
+            return self._transcribe_with_reazonspeech(media_path, progress_cb, language_hint)
+        if backend == "kotoba-whisper":
+            return self._transcribe_with_faster_whisper(media_path, progress_cb, language_hint)
         if backend == "openrouter":
             return self._transcribe_with_openrouter(media_path, progress_cb, language_hint)
         return self._transcribe_with_faster_whisper(media_path, progress_cb, language_hint)
+
+    def _transcribe_with_reazonspeech(self, media_path, progress_cb=None, language_hint=None):
+        if reazon_load_model is None or reazon_transcribe is None:
+            raise RuntimeError(
+                "ReazonSpeech K2 is not installed. Install media_subtitler's 'reazon' extra."
+            )
+        hint = str(language_hint or "auto").strip().lower()
+        if hint not in {"auto", "ja", "jpn", "japanese"}:
+            raise RuntimeError("ReazonSpeech K2 supports Japanese audio only")
+        if not _find_media_tool("ffmpeg"):
+            raise RuntimeError("ffmpeg is required to prepare audio for ReazonSpeech")
+
+        with tempfile.TemporaryDirectory(prefix="media-subtitler-reazon-") as temp_dir:
+            audio_path = Path(temp_dir) / "audio.wav"
+            if progress_cb:
+                progress_cb(5, "Extracting audio for ReazonSpeech K2")
+            self._extract_audio_mono_16k(media_path, audio_path)
+            audio = reazon_audio_from_path(str(audio_path))
+            max_chunk_seconds = min(
+                30, max(5, int(self.reazon_max_chunk_seconds or 25))
+            )
+            chunks = self._reazon_speech_chunks(audio, max_chunk_seconds)
+
+            if progress_cb:
+                progress_cb(10, "Loading ReazonSpeech K2 v2 (Japanese)")
+            model = reazon_load_model(
+                device=self._reazon_device(),
+                precision=self.reazon_precision,
+                language="ja",
+            )
+            segments = []
+            for index, (start_sample, end_sample) in enumerate(chunks):
+                if progress_cb:
+                    progress = min(55, 10 + int(index / max(1, len(chunks)) * 45))
+                    progress_cb(
+                        progress,
+                        f"ReazonSpeech transcribing chunk {index + 1}/{len(chunks)}",
+                    )
+                chunk = reazon_audio_from_numpy(
+                    audio.waveform[start_sample:end_sample], audio.samplerate
+                )
+                result = reazon_transcribe(model, chunk)
+                offset = start_sample / audio.samplerate
+                duration = (end_sample - start_sample) / audio.samplerate
+                segments.extend(
+                    self._segments_from_reazon_result(result, offset, duration)
+                )
+
+        segments = self._repair_mojibake_segments(segments)
+        segments = _dedupe_repeated_segments(segments)
+        segments = _collapse_degenerate_repeats(segments)
+        if progress_cb:
+            progress_cb(55, f"ReazonSpeech transcription complete ({len(segments)} segments)")
+        return segments, "ja"
+
+    def _reazon_device(self):
+        requested = str(self.asr_device or "auto").strip().lower()
+        if requested == "mps":
+            return "coreml"
+        if requested != "auto":
+            return requested
+        if torch is not None:
+            try:
+                if torch.cuda.is_available():
+                    return "cuda"
+            except Exception:
+                pass
+        import platform
+        return "coreml" if platform.system() == "Darwin" else "cpu"
+
+    @staticmethod
+    def _reazon_speech_chunks(audio, max_seconds=25):
+        import librosa
+
+        sample_rate = audio.samplerate
+        max_samples = int(max_seconds * sample_rate)
+        max_gap = int(2.0 * sample_rate)
+        intervals = librosa.effects.split(
+            y=audio.waveform,
+            top_db=30,
+            frame_length=2048,
+            hop_length=512,
+        )
+        chunks = []
+        for interval_start, interval_end in intervals:
+            start = int(interval_start)
+            end = int(interval_end)
+            while end - start > max_samples:
+                chunk_end = start + max_samples
+                chunks.append([start, chunk_end])
+                start = chunk_end
+            if (
+                chunks
+                and start - chunks[-1][1] <= max_gap
+                and end - chunks[-1][0] <= max_samples
+            ):
+                chunks[-1][1] = end
+            else:
+                chunks.append([start, end])
+
+        if not chunks and len(audio.waveform):
+            for start in range(0, len(audio.waveform), max_samples):
+                chunks.append([start, min(len(audio.waveform), start + max_samples)])
+        return chunks
+
+    @staticmethod
+    def _segments_from_reazon_result(result, offset, duration):
+        subwords = list(getattr(result, "subwords", []) or [])
+        items = []
+        for index, subword in enumerate(subwords):
+            text = str(getattr(subword, "token", "") or "").replace("▁", " ")
+            if not text or text in {"<blk>", "<s>", "</s>"}:
+                continue
+            chunk_end = offset + duration
+            start = min(
+                chunk_end, max(offset, offset + float(subword.seconds) - 0.9)
+            )
+            if index + 1 < len(subwords):
+                end = min(
+                    chunk_end,
+                    max(start, offset + float(subwords[index + 1].seconds) - 0.9),
+                )
+            else:
+                end = chunk_end
+            items.append((text, start, end))
+        if items:
+            return SubtitlePipeline._segments_from_timed_items(items)
+        text = str(getattr(result, "text", "") or "").strip()
+        if text:
+            return [{"start": offset, "end": offset + duration, "text": text}]
+        return []
 
     def _transcribe_with_openrouter(self, media_path, progress_cb=None, language_hint=None):
         import base64
@@ -1125,7 +1297,7 @@ class SubtitlePipeline:
             audio_path = temp_dir_path / "audio.wav"
             if progress_cb:
                 progress_cb(5, "Extracting audio for OpenRouter")
-            self._extract_audio_mono_16k(media_path, audio_path)
+            self._extract_audio_mono_16k(media_path, audio_path, self.audio_stream_index)
             duration = self._probe_audio_duration(audio_path) or 0.0
             chunk_paths = self._split_audio_chunks(audio_path, temp_dir_path, chunk_seconds)
 
@@ -1158,11 +1330,20 @@ class SubtitlePipeline:
 
                 payload = {
                     "model": model_name,
+                    "response_format": "verbose_json",
+                    "timestamp_granularities": ["segment"],
                     "input_audio": {
                         "data": base64_audio,
                         "format": "wav"
                     }
                 }
+                explicit_language = (
+                    language_hint and str(language_hint).strip().lower() != "auto"
+                )
+                if model_name.startswith("deepgram/"):
+                    payload["language"] = language_hint if explicit_language else "multi"
+                elif explicit_language:
+                    payload["language"] = language_hint
 
                 resp = requests.post(url, headers=headers, json=payload, timeout=600)
                 if resp.status_code != 200:
@@ -1176,8 +1357,25 @@ class SubtitlePipeline:
                     )
 
                 resp_payload = resp.json()
-                text = str(resp_payload.get("text", "")).strip()
-                segments.extend(self._segments_from_qwen_text(text, start, end))
+                reported_language = resp_payload.get("language")
+                if reported_language:
+                    source_language = reported_language
+                native_segments = resp_payload.get("segments") or []
+                for native in native_segments:
+                    text = str(native.get("text", "")).strip()
+                    if not text:
+                        continue
+                    native_start = start + float(native.get("start", 0))
+                    native_end = min(end, start + float(native.get("end", 0)))
+                    if native_end > native_start:
+                        segments.append({
+                            "start": native_start,
+                            "end": native_end,
+                            "text": text,
+                        })
+                if not native_segments:
+                    text = str(resp_payload.get("text", "")).strip()
+                    segments.extend(self._segments_from_qwen_text(text, start, end))
 
         segments = self._repair_mojibake_segments(segments)
         segments = _dedupe_repeated_segments(segments)
@@ -2065,7 +2263,7 @@ class SubtitlePipeline:
             "repetition_penalty": 1.05,
             "compression_ratio_threshold": 2.4,
         }
-        if language_hint:
+        if language_hint and str(language_hint).strip().lower() != "auto":
             kwargs["language"] = language_hint
 
         raw_segments, info = model.transcribe(str(media_path), **kwargs)

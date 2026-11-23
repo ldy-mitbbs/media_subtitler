@@ -117,6 +117,10 @@ class TestBilingualASS:
         assert "PlayResY: 1080" in content
         assert "LayoutResX: 1440" in content
         assert "LayoutResY: 1080" in content
+        styles = [line for line in content.splitlines()
+                  if line.startswith(("Style: Source,", "Style: Translation,"))]
+        assert len(styles) == 2
+        assert all(style.split(",")[18] == "8" for style in styles)
 
     def test_write_bilingual_ass_falls_back_to_default_play_resolution(self, tmp_path):
         path = tmp_path / "out.ass"

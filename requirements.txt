@@ -7,5 +7,6 @@ markupsafe>=2.0.0
 click>=8.0.0
 python-dotenv>=1.0.0
 faster-whisper>=1.1.0
+av>=11,<19
 pytest>=7.0.0
 pytest-mock>=3.10.0

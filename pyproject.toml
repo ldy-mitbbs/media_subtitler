@@ -12,6 +12,8 @@ license = { text = "MIT" }
 dependencies = [
   "requests>=2.28",
   "faster-whisper>=1.1",
+  # faster-whisper 1.2.1 uses av.open(metadata_errors=...), removed in PyAV 19.
+  "av>=11,<19",
   "flask>=2.2",
 ]
 
@@ -36,6 +38,9 @@ mlx-qwen-asr = [
 ]
 qwen-asr = [
   "qwen-asr>=0.0.6",
+]
+reazon = [
+  "reazonspeech-k2-asr @ git+https://github.com/reazon-research/ReazonSpeech.git#subdirectory=pkg/k2-asr",
 ]
 
 [project.scripts]

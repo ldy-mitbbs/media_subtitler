@@ -993,6 +993,134 @@ def test_qwen3_asr_aligner_can_be_disabled():
     assert pipeline.qwen_asr_forced_aligner is None
 
 
+def test_reazonspeech_result_uses_token_timestamps_without_padding():
+    class Subword:
+        def __init__(self, token, seconds):
+            self.token = token
+            self.seconds = seconds
+
+    class Result:
+        text = "こんにちは。"
+        subwords = [
+            Subword("こん", 1.0),
+            Subword("にちは", 1.5),
+            Subword("。", 2.1),
+        ]
+
+    segments = SubtitlePipeline._segments_from_reazon_result(
+        Result(), offset=10.0, duration=3.0
+    )
+
+    assert segments == [{"start": 10.1, "end": 13.0, "text": "こんにちは。"}]
+
+
+def test_reazonspeech_vad_chunks_respect_max_duration(mocker):
+    fake_librosa = mocker.Mock()
+    fake_librosa.effects.split.return_value = [
+        [0, 160000],
+        [192000, 640000],
+        [672000, 800000],
+    ]
+    mocker.patch.dict("sys.modules", {"librosa": fake_librosa})
+    audio = mocker.Mock(samplerate=16000)
+
+    chunks = SubtitlePipeline._reazon_speech_chunks(audio, max_seconds=25)
+
+    assert chunks == [[0, 160000], [192000, 592000], [592000, 800000]]
+
+
+def test_reazonspeech_backend_replaces_whisper_default_model_name():
+    pipeline = _pipeline(ASR_BACKEND="reazonspeech-k2", ASR_MODEL="large-v3")
+    assert pipeline.asr_model_name == "reazon-research/reazonspeech-k2-v2"
+
+
+def test_kotoba_backend_uses_faster_whisper_and_labels_source(tmp_path, mocker):
+    media_path = tmp_path / "sample01.mp4"
+    media_path.write_bytes(b"fake")
+    pipeline = _pipeline(ASR_BACKEND="kotoba-whisper", ASR_MODEL="large-v3")
+    assert pipeline.asr_model_name == "kotoba-tech/kotoba-whisper-v2.0-faster"
+    assert pipeline._resolve_backend() == "kotoba-whisper"
+    mocker.patch.object(pipeline, "_find_embedded_subtitle_stream", return_value=None)
+    transcribe = mocker.patch.object(
+        pipeline,
+        "_transcribe_with_faster_whisper",
+        return_value=([{"start": 0.0, "end": 1.0, "text": "こんにちは"}], "ja"),
+    )
+
+    result = pipeline.process(media_path, stop_after_transcription=True)
+
+    transcribe.assert_called_once()
+    assert result["asr_backend"] == "kotoba-whisper"
+    assert result["transcript_source"] == "kotoba-whisper"
+    assert "こんにちは" in Path(result["original_srt"]).read_text(encoding="utf-8")
+
+
+def test_faster_whisper_auto_language_uses_model_detection(mocker):
+    pipeline = _pipeline(ASR_BACKEND="kotoba-whisper")
+    model = mocker.Mock()
+    model.transcribe.return_value = (iter([]), mocker.Mock(language="ja"))
+    mocker.patch(
+        "app.models.subtitle_pipeline.WhisperModel", return_value=model
+    )
+
+    pipeline._transcribe_with_faster_whisper("sample.wav", language_hint="auto")
+
+    assert "language" not in model.transcribe.call_args.kwargs
+
+
+def test_reazonspeech_backend_writes_srt(tmp_path, mocker):
+    media_path = tmp_path / "sample01.mp4"
+    media_path.write_bytes(b"fake")
+    pipeline = _pipeline(
+        ASR_BACKEND="reazonspeech-k2",
+        ASR_MODEL="reazon-research/reazonspeech-k2-v2",
+        ASR_DEVICE="cpu",
+    )
+    mocker.patch.object(pipeline, "_find_embedded_subtitle_stream", return_value=None)
+    mocker.patch("shutil.which", return_value="/usr/bin/ffmpeg")
+    mocker.patch.object(pipeline, "_extract_audio_mono_16k")
+    audio = mocker.Mock(waveform=[0.0] * 32000, samplerate=16000)
+    mocker.patch(
+        "app.models.subtitle_pipeline.reazon_audio_from_path", return_value=audio
+    )
+    mocker.patch(
+        "app.models.subtitle_pipeline.reazon_audio_from_numpy",
+        side_effect=lambda waveform, samplerate: mocker.Mock(
+            waveform=waveform, samplerate=samplerate
+        ),
+    )
+    mocker.patch.object(pipeline, "_reazon_speech_chunks", return_value=[(0, 32000)])
+    load_model = mocker.patch(
+        "app.models.subtitle_pipeline.reazon_load_model", return_value=mocker.Mock()
+    )
+
+    class Subword:
+        def __init__(self, token, seconds):
+            self.token = token
+            self.seconds = seconds
+
+    result = mocker.Mock(
+        text="こんにちは。",
+        subwords=[Subword("こんにちは", 1.0), Subword("。", 1.8)],
+    )
+    mocker.patch(
+        "app.models.subtitle_pipeline.reazon_transcribe", return_value=result
+    )
+    mocker.patch.object(
+        pipeline,
+        "_translate_segments",
+        return_value=[{"start": 0.1, "end": 2.0, "text": "こんにちは。\n你好"}],
+    )
+
+    processed = pipeline.process(media_path)
+
+    assert processed["source_language"] == "ja"
+    assert processed["asr_backend"] == "reazonspeech-k2"
+    assert processed["transcript_source"] == "reazonspeech-k2"
+    assert "こんにちは" in Path(processed["original_srt"]).read_text(encoding="utf-8")
+    load_model.assert_called_once_with(device="cpu", precision="fp32", language="ja")
+
+
 def test_start_translation_resumes_with_overrides(tmp_path, mocker):
     from app.models.subtitle_pipeline import SubtitleJobManager
 
@@ -1130,6 +1258,7 @@ def test_openrouter_asr_backend_posts_audio_and_writes_srt(tmp_path, mocker):
 
     assert result["source_language"] == "unknown"
     assert result["asr_backend"] == "openrouter"
+    assert result["transcript_source"] == "openrouter"
     assert Path(result["original_srt"]).read_text(encoding="utf-8").count("こんにちは") == 1
     post_mock.assert_called_once()
     url_called = post_mock.call_args.args[0]
@@ -1304,6 +1433,83 @@ def test_whispercpp_vote_failure_falls_back_to_auto(tmp_path, mocker):
     main_cmd = [c for c in mock_run.call_args_list if "-dl" not in c.args[0]][0].args[0]
     assert main_cmd[main_cmd.index("-l") + 1] == "auto"
     assert source_language == "auto"
+
+
+
+def test_openrouter_deepgram_uses_native_segments_and_language(tmp_path, mocker):
+    media_path = tmp_path / "sample01.mp4"
+    media_path.write_bytes(b"fake")
+    pipeline = _pipeline(
+        ASR_BACKEND="openrouter",
+        ASR_MODEL="deepgram/nova-3",
+        OPENROUTER_API_KEY="sk-or-test-key",
+        QWEN_ASR_CHUNK_SECONDS=90,
+    )
+    mocker.patch("shutil.which", return_value="/usr/bin/ffmpeg")
+    mocker.patch.object(pipeline, "_extract_audio_mono_16k")
+    mocker.patch.object(pipeline, "_probe_audio_duration", return_value=90.0)
+    wav_path = tmp_path / "chunk.wav"
+    wav_path.write_bytes(b"wav")
+    mocker.patch.object(pipeline, "_split_audio_chunks", return_value=[wav_path])
+
+    class FakeResponse:
+        status_code = 200
+        text = ""
+
+        @staticmethod
+        def json():
+            return {
+                "language": "ja",
+                "segments": [
+                    {"start": 0.72, "end": 4.48, "text": "こんにちは。"},
+                    {"start": 5.0, "end": 8.0, "text": "ありがとう。"},
+                ],
+            }
+
+    post = mocker.patch("requests.post", return_value=FakeResponse())
+
+    segments, language = pipeline._transcribe_with_openrouter(
+        media_path, language_hint="ja"
+    )
+
+    assert language == "ja"
+    assert segments == [
+        {"start": 0.72, "end": 4.48, "text": "こんにちは。"},
+        {"start": 5.0, "end": 8.0, "text": "ありがとう。"},
+    ]
+    payload = post.call_args.kwargs["json"]
+    assert payload["language"] == "ja"
+    assert payload["response_format"] == "verbose_json"
+    assert payload["timestamp_granularities"] == ["segment"]
+
+
+def test_openrouter_deepgram_auto_uses_multilingual_mode(tmp_path, mocker):
+    media_path = tmp_path / "sample01.mp4"
+    media_path.write_bytes(b"fake")
+    pipeline = _pipeline(
+        ASR_BACKEND="openrouter",
+        ASR_MODEL="deepgram/nova-3",
+        OPENROUTER_API_KEY="sk-or-test-key",
+    )
+    mocker.patch("shutil.which", return_value="/usr/bin/ffmpeg")
+    mocker.patch.object(pipeline, "_extract_audio_mono_16k")
+    mocker.patch.object(pipeline, "_probe_audio_duration", return_value=10.0)
+    wav_path = tmp_path / "chunk.wav"
+    wav_path.write_bytes(b"wav")
+    mocker.patch.object(pipeline, "_split_audio_chunks", return_value=[wav_path])
+    response = mocker.Mock(status_code=200, text="")
+    response.json.return_value = {
+        "language": "multi",
+        "segments": [{"start": 0.0, "end": 1.0, "text": "こんにちは。"}],
+    }
+    post = mocker.patch("requests.post", return_value=response)
+
+    _, language = pipeline._transcribe_with_openrouter(
+        media_path, language_hint="auto"
+    )
+
+    assert language == "multi"
+    assert post.call_args.kwargs["json"]["language"] == "multi"
 
 
 def test_mlx_qwen_session_reuse_and_alignment(tmp_path, mocker):

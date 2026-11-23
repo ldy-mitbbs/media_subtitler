@@ -46,6 +46,8 @@ def build_config(overrides):
         "ASR_COMPUTE_TYPE": Config.ASR_COMPUTE_TYPE,
         "QWEN_ASR_CHUNK_SECONDS": Config.QWEN_ASR_CHUNK_SECONDS,
         "QWEN_ASR_FORCED_ALIGNER": Config.QWEN_ASR_FORCED_ALIGNER,
+        "REAZON_PRECISION": Config.REAZON_PRECISION,
+        "REAZON_MAX_CHUNK_SECONDS": Config.REAZON_MAX_CHUNK_SECONDS,
         "WHISPER_CPP_COMMAND": Config.WHISPER_CPP_COMMAND,
         "WHISPER_CPP_MODEL_PATH": Config.WHISPER_CPP_MODEL_PATH,
         "WHISPER_CPP_THREADS": Config.WHISPER_CPP_THREADS,
@@ -110,12 +112,14 @@ def main():
         "--source-language",
         help="Force source language (e.g. ja, ko). Default: auto-detect.",
     )
-    parser.add_argument("--asr-backend", help="ASR backend (auto/faster-whisper/remote-faster-whisper/whispercpp/openai/qwen3-asr/mlx-qwen3-asr/openrouter)")
+    parser.add_argument("--asr-backend", help="ASR backend (auto/faster-whisper/remote-faster-whisper/whispercpp/openai/qwen3-asr/mlx-qwen3-asr/reazonspeech-k2/kotoba-whisper/openrouter)")
     parser.add_argument("--asr-model", help="ASR model name")
     parser.add_argument("--asr-device", help="ASR device (auto/cpu/cuda)")
     parser.add_argument("--asr-compute-type", help="ASR compute type")
     parser.add_argument("--qwen-asr-chunk-seconds", type=int, help="OpenRouter audio chunk length; local Qwen uses native chunking")
     parser.add_argument("--qwen-asr-forced-aligner", help="Qwen3 forced-aligner model (required for local Qwen subtitles)")
+    parser.add_argument("--reazon-precision", choices=["fp32", "int8", "int8-fp32"], help="ReazonSpeech model precision")
+    parser.add_argument("--reazon-max-chunk-seconds", type=int, help="ReazonSpeech maximum VAD chunk length (default: 25)")
     parser.add_argument("--whisper-backend", help=argparse.SUPPRESS)
     parser.add_argument("--whisper-model", help=argparse.SUPPRESS)
     parser.add_argument("--whisper-device", help=argparse.SUPPRESS)
@@ -156,6 +160,8 @@ def main():
         "ASR_COMPUTE_TYPE": args.asr_compute_type or args.whisper_compute_type,
         "QWEN_ASR_CHUNK_SECONDS": args.qwen_asr_chunk_seconds,
         "QWEN_ASR_FORCED_ALIGNER": args.qwen_asr_forced_aligner,
+        "REAZON_PRECISION": args.reazon_precision,
+        "REAZON_MAX_CHUNK_SECONDS": args.reazon_max_chunk_seconds,
         "WHISPER_CPP_COMMAND": args.whispercpp_command,
         "WHISPER_CPP_MODEL_PATH": args.whispercpp_model_path,
         "WHISPER_CPP_THREADS": args.whispercpp_threads,

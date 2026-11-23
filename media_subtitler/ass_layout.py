@@ -1,9 +1,11 @@
-"""Preserve libaribcaption ASS events and add a translation beneath each row.
+"""Place ARIB captions at the top and add a translation beneath each row.
 
 This deliberately handles static, positioned ARIB output, not arbitrary ASS
-typesetting. Playback uses a translucent dark background and mpv's default
-source font size. Unsupported geometry or insufficient space raises a clear error
-instead of silently moving the Japanese captions.
+typesetting. Playback retains the broadcast font size and character grid with a
+translucent dark background. Simultaneous source events and ruby move as one
+block, preserving their relative positions. Stacked bilingual rows share one
+translation size; the upper Japanese row and its ruby move up when needed to
+make room. Unsupported geometry or unrecoverable space raises a clear error.
 """
 
 import re
@@ -82,74 +84,9 @@ def translucent_arib_background(header, style_format):
     return repaired
 
 
-def _arib_source_font_size(style, height):
-    if (style.get("name") == "Default" and style.get("fontname") == "sans-serif"
-            and style.get("borderstyle") == "4"
-            and re.fullmatch(r"36(?:\.0+)?", style.get("fontsize", ""))):
-        return 38 * height / 720
-    return float(style.get("fontsize", 36))
-
-
 def arib_playback_header(header, style_format, height):
-    """Match mpv's default embedded-caption size without resizing translations.
-
-    mpv replaces the converted ARIB default style with its subtitle font size,
-    expressed at a 720-line reference height (38 by default). FFmpeg exports
-    36 in the 540-line ARIB canvas, making an external ASS about 26% larger.
-    Only replace that known decoder default; preserve custom styles and every
-    explicit event font override, including ruby. The raw cache stays intact.
-    See mpv sub/ass_mp.c: mp_ass_set_style().
-    """
-    result = []
-    for line in translucent_arib_background(header, style_format):
-        if line.strip().startswith("Style:"):
-            fields = line.split(":", 1)[1].strip().split(",", len(style_format) - 1)
-            style = dict(zip(style_format, fields))
-            size = _arib_source_font_size(style, height)
-            if size != float(style.get("fontsize", 36)):
-                fields[style_format.index("fontsize")] = f"{size:g}"
-                line = "Style: " + ",".join(fields)
-        result.append(line)
-    return result
-
-
-def _arib_playback_event(event, style, height):
-    """Compensate CoreText's ~0.8em advance to retain ARIB's character grid."""
-    text = event.get("text", "")
-    if not (style.get("name") == "Default" and style.get("fontname") == "sans-serif"
-            and style.get("borderstyle") == "4"
-            and re.fullmatch(r"36(?:\.0+)?", style.get("fontsize", ""))):
-        return text
-    sizes = [36.0] + [float(n) for n in re.findall(r"\\fs(" + _NUMBER + r")", text)]
-    size = sizes[-1] if len(sizes) == 2 else max(sizes)
-    display_sizes = [_arib_source_font_size(style, height)] + sizes[1:]
-    display_size = display_sizes[-1] if len(display_sizes) == 2 else max(display_sizes)
-    adjustment = size - display_size * 0.8
-
-    def compensate(match):
-        spacing = float(match.group(1)) + adjustment
-        return rf"\fsp{spacing:g}"
-
-    return re.sub(r"\\fsp(" + _NUMBER + r")", compensate, text)
-
-
-def _arib_playback_events(header, events, style_format, event_format, height):
-    styles = {}
-    for line in header:
-        if line.strip().startswith("Style:"):
-            fields = line.split(":", 1)[1].strip().split(",", len(style_format) - 1)
-            style = dict(zip(style_format, fields))
-            styles[style["name"]] = style
-    playback = []
-    for line in events:
-        if not line.startswith("Dialogue:"):
-            playback.append(line)
-            continue
-        fields = line.split(":", 1)[1].strip().split(",", len(event_format) - 1)
-        event = dict(zip(event_format, fields))
-        fields[-1] = _arib_playback_event(event, styles.get(event.get("style"), {}), height)
-        playback.append("Dialogue: " + ",".join(fields))
-    return playback
+    """Retain the decoded broadcast typography and normalize its background."""
+    return translucent_arib_background(header, style_format)
 
 
 @dataclass
@@ -214,27 +151,88 @@ class AribLayout:
             header.insert(info_index + 1, "; Media Subtitler ARIB translation v1")
             if self.stream_index is not None:
                 header.insert(info_index + 2, f"; Source stream index: {self.stream_index}")
-        # Insert the new style immediately before [Events]. PlayRes and explicit
-        # event styling stay intact; default playback font spacing is compensated.
+        # Insert the new style immediately before [Events]. PlayRes, the ARIB
+        # character grid, explicit event styling, and ruby stay intact.
         event_index = next(i for i, line in enumerate(header) if line.strip().lower() == "[events]")
         header.insert(event_index, style)
-        translated = []
-        layer = max((b["layer"] for b in self.boxes), default=0) + 1
+        gap = max(2.0, self.height / 180)
+        targets = []
+        size_limits = []
         for row_id, row in enumerate(self.rows):
             target = str(indexed[row_id].get("target_text") or "").strip()
-            if not target or target == row["text"]:
-                continue
-            target = _escape(target)
-            gap = max(2.0, self.height / 180)
+            target = "" if not target or target == row["text"] else _escape(target)
+            targets.append(target)
             x = max(2.0, row["x"])
-            # Use the displayed Japanese height, not FFmpeg's larger raw
-            # default, so a readable translation fits between Japanese rows.
+            width = self.width - x - gap
+            full_size = min(row["display_height"] * 0.85, self.height * 24 / 540)
+            size_limits.append(min(full_size, width / max(1, _units(target) + 2)))
+
+        by_timing = {}
+        for row_id, row in enumerate(self.rows):
+            if targets[row_id]:
+                by_timing.setdefault((row["start_ass"], row["end_ass"]), []).append(row_id)
+        stacked_groups = []
+        for row_ids in by_timing.values():
+            stack = []
+            for row_id in row_ids:
+                if stack:
+                    previous = self.rows[stack[-1]]
+                    row = self.rows[row_id]
+                    horizontal_overlap = (
+                        row["x"] < previous["x"] + previous["width"]
+                        and row["x"] + row["width"] > previous["x"]
+                    )
+                    if row["y"] <= previous["y"] or not horizontal_overlap:
+                        if len(stack) > 1:
+                            stacked_groups.append(stack)
+                        stack = []
+                stack.append(row_id)
+            if len(stack) > 1:
+                stacked_groups.append(stack)
+
+        top_margin = self.height / 54
+        top_deltas = {}
+        for box in self.boxes:
+            timing = (box["start_ass"], box["end_ass"])
+            delta = top_margin - box["y"]
+            top_deltas[timing] = max(delta, top_deltas.get(timing, delta))
+        row_y = [
+            row["y"] + top_deltas[(row["start_ass"], row["end_ass"])]
+            for row in self.rows
+        ]
+        for group in stacked_groups:
+            common_size = min(size_limits[row_id] for row_id in group)
+            for row_id in group:
+                size_limits[row_id] = common_size
+            if not include_source:
+                continue
+            for lower_pos in range(len(group) - 1, 0, -1):
+                lower_id = group[lower_pos]
+                upper_id = group[lower_pos - 1]
+                upper = self.rows[upper_id]
+                deficit = (
+                    row_y[upper_id] + upper["display_height"] + gap
+                    + common_size + 4 - row_y[lower_id]
+                )
+                if deficit > 0:
+                    shift = min(deficit, row_y[upper_id])
+                    for earlier_id in group[:lower_pos]:
+                        row_y[earlier_id] -= shift
+
+        translated = []
+        placements = {}
+        layer = max((b["layer"] for b in self.boxes), default=0) + 1
+        for row_id, row in enumerate(self.rows):
+            target = targets[row_id]
+            if not target:
+                continue
+            x = max(2.0, row["x"])
             source_height = row["display_height"]
-            y = row["y"] + source_height + gap
+            y = row_y[row_id] + source_height + gap
             bottom = self.height - gap
             width = self.width - x - gap
             target_units = _units(target)
-            full_size = min(source_height * 0.85, self.height * 24 / 540)
+            full_size = size_limits[row_id]
             target_right = x + min(width, target_units * full_size) + 1
             for box in self.boxes:
                 # Ruby annotations are excluded from rows; do not let these
@@ -246,25 +244,66 @@ class AribLayout:
                 if box["y"] >= row["y"] + source_height - 0.1:
                     bottom = min(bottom, box["y"] - 2)
             room = bottom - y - 2  # reserve the translation outline
-            size = min(full_size, room, width / max(1, target_units + 2))
+            size = min(full_size, room)
             minimum = min(row["height"] * 0.3, self.height / 54)
+            placements[row_id] = {
+                "size": size, "minimum": minimum, "width": width,
+                "layer": str(layer), "start": row["start_ass"], "end": row["end_ass"],
+                "style": name, "name": "", "marginl": "0", "marginr": "0",
+                "marginv": "0", "effect": "",
+                "text": rf"{{\an7\pos({x:g},{y:g})\q2}}" + target,
+            }
+        for group in stacked_groups:
+            common_size = min(placements[row_id]["size"] for row_id in group)
+            for row_id in group:
+                placements[row_id]["size"] = common_size
+        for row_id, placement in placements.items():
+            size = placement.pop("size")
+            minimum = placement.pop("minimum")
+            width = placement.pop("width")
             if size < minimum or width <= 0:
+                row = self.rows[row_id]
                 raise LayoutError(
                     f"Not enough space below ARIB caption at {row['start']:.2f}s: "
                     f"{row['text'][:40]}. Shorten the translation or use another layout."
                 )
-            fields = {
-                "layer": str(layer), "start": row["start_ass"], "end": row["end_ass"],
-                "style": name, "name": "", "marginl": "0", "marginr": "0",
-                "marginv": "0", "effect": "",
-                "text": rf"{{\an7\pos({x:g},{y:g})\fs{size:.2f}\q2}}" + target,
-            }
-            translated.append("Dialogue: " + ",".join(fields.get(k, "") for k in self.event_format))
+            placement["text"] = placement["text"].replace(r"\q2}", rf"\fs{size:.2f}\q2}}", 1)
+            translated.append("Dialogue: " + ",".join(placement.get(k, "") for k in self.event_format))
+
+        moved_events = {}
+        if include_source:
+            for box in self.boxes:
+                timing = (box["start_ass"], box["end_ass"])
+                moved_events[box["event_index"]] = box["y"] + top_deltas[timing]
+            for row_id, row in enumerate(self.rows):
+                delta = row_y[row_id] - row["y"]
+                if not delta:
+                    continue
+                event_ids = set(row["event_indices"])
+                for box in self.boxes:
+                    is_ruby = (
+                        box.get("ruby") and _overlap(box, row)
+                        and box["height"] <= row["height"] * 0.65
+                        and 0 <= row["y"] - box["y"] - box["height"] <= row["height"] * 0.6
+                        and box["x"] < row["x"] + row["width"]
+                        and box["x"] + box["width"] > row["x"]
+                    )
+                    if box["event_index"] in event_ids or is_ruby:
+                        moved_events[box["event_index"]] = box["y"] + delta
+        source_events = []
+        if include_source:
+            for event_id, line in enumerate(self.events):
+                if event_id in moved_events:
+                    fields = line.split(":", 1)[1].strip().split(",", len(self.event_format) - 1)
+                    fields[-1] = re.sub(
+                        r"\\pos\((" + _NUMBER + r"),(" + _NUMBER + r")\)",
+                        lambda match: rf"\pos({match.group(1)},{moved_events[event_id]:g})",
+                        fields[-1], count=1,
+                    )
+                    line = "Dialogue: " + ",".join(fields)
+                source_events.append(line)
         # Compute every placement before opening the destination, so a layout
         # error cannot leave a half-written bilingual file.
-        source_events = _arib_playback_events(
-            self.header, self.events, self.style_format, self.event_format, self.height,
-        ) if include_source else []
         Path(output_path).write_text(
             "\n".join(header + source_events + translated) + "\n",
             encoding="utf-8-sig",
@@ -323,8 +362,7 @@ def read_arib_ass(path):
             sizes = [float(style.get("fontsize", 36))] + [float(n) for n in re.findall(r"\\fs(" + _NUMBER + ")", text)]
             # Leading overrides replace the style size (e.g. 18-point ruby).
             size = sizes[-1] if len(sizes) == 2 else max(sizes)
-            display_sizes = [_arib_source_font_size(style, height)] + sizes[1:]
-            display_size = display_sizes[-1] if len(display_sizes) == 2 else max(display_sizes)
+            display_size = size
             sy = re.findall(r"\\fscy(" + _NUMBER + ")", text)
             sx = re.findall(r"\\fscx(" + _NUMBER + ")", text)
             spacing = re.findall(r"\\fsp(" + _NUMBER + ")", text)
@@ -341,6 +379,7 @@ def read_arib_ass(path):
                 "display_height": display_size * float(sy[-1] if sy else style.get("scaley", 100)) / 100,
                 "width": _units(plain) * glyph_width + len(plain) * advance,
                 "text": plain, "layer": int(event.get("layer", 0)),
+                "event_index": len(events) - 1,
             })
     if not width or not height or not style_format or not event_format:
         raise LayoutError("ARIB ASS is missing header or format rows")
@@ -372,6 +411,7 @@ def read_arib_ass(path):
         row["text"] = text
         row["height"] = max(p["height"] for p in parts)
         row["display_height"] = max(p["display_height"] for p in parts)
+        row["event_indices"] = [p["event_index"] for p in parts]
         rows.append(row)
     layout = AribLayout(header, events, event_format, style_format, set(styles), rows, boxes, width, height)
     stream_index = re.search(r"^; Source stream index: (\d+)$", "\n".join(lines), re.MULTILINE)

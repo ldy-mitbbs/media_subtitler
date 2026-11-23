@@ -35,15 +35,15 @@
 
 生成的 ASS 同时写入 `LayoutResX/Y`，明确使用 ARIB 显示画布比例；避免 1440×1080 等非方形像素 TS 将中日文字形再次横向拉宽。日文默认不加背景：将 FFmpeg 导出的默认黑底设为 ASS alpha `FF`（完全透明），替代此前的半透明黑底。字幕事件中显式指定的背景颜色和透明度仍优先，其他样式、原始字幕缓存与事件保持不变。
 
-日文正文的默认字号按 mpv 内嵌字幕的默认大小换算：720 行画布使用 38，
-所以 540 行 ARIB 画布使用 28.5，而不是 FFmpeg 导出的 36。这样可避免外挂
-日文比内嵌字幕大约大 26%。只调整解码器的默认样式，显式字号、注音、颜色、
-坐标和时间保持不变；同时补偿 libass/CoreText 较窄的字宽与 ARIB 固定字符网格之间的差异，
-避免注音相对正文向右漂移。此换算对应 mpv 默认设置，不跟随自定义的播放器字号。
+日文正文保留 FFmpeg/libaribcaption 导出的广播字号和固定字符网格：540 行
+ARIB 画布使用 36 点正文及原始字符间距，不再缩小字形后额外拉宽字距。
+显式字号、注音、颜色和时间均保持不变，因此外观更接近直接渲染 ARIB 字幕的播放器。
 
 中文默认字号在 540 行画布上为 24（此前为 16），其他画布按比例换算。
-译文紧跟日文实际显示高度排列；双行字幕保留间隔，长句或空间不足时自动缩小，
-不覆盖下一行日文。纯译文叠加文件使用相同布局。
+译文紧跟日文实际显示高度排列。同一组上下排列的双行日文使用相同的中文字号；
+空间不足时，双语 ASS 优先上移第一行日文及其注音，为两行中文留出一致的空间。
+纯译文叠加文件无法移动播放器中的内嵌日文，因此改为统一缩小两行中文。
+长句会按可用宽度缩小，不会覆盖下一行日文。
 
 检测到内嵌 `arib_caption` 时，程序使用 FFmpeg 的 **libaribcaption** 解码器
 提取带定位信息的 ASS，而不是先丢弃布局转成 SRT。生成的 `.bilingual.ass`
@@ -166,6 +166,36 @@ ASR_MODEL=Qwen/Qwen3-ASR-1.7B
 ```
 
 默认同时加载 `Qwen/Qwen3-ForcedAligner-0.6B`，把识别出的日文字符对齐到真实时间轴；字幕生成必须启用对齐，对齐失败会明确报错，不会生成估算时间轴。首次运行会自动下载 ASR 和对齐模型。如果视频本身有内嵌字幕，程序仍会优先提取内嵌字幕。
+
+日语电视音频还可以选择 ReazonSpeech K2 v2。它使用 VAD 分段（默认每段最多 25 秒）并返回 token 时间戳：
+
+```bash
+pip install '.[reazon]'
+ASR_BACKEND=reazonspeech-k2
+REAZON_PRECISION=fp32
+REAZON_MAX_CHUNK_SECONDS=25
+```
+
+`REAZON_PRECISION` 也支持 `int8-fp32` 和 `int8`。该后端只接受日语音频；`auto` 设备在 macOS 上使用 CoreML，在 CUDA 可用时使用 GPU，否则使用 CPU。
+
+Kotoba-Whisper v2.0 使用日语电视音频蒸馏训练，可直接复用 faster-whisper 后端和官方 CTranslate2 权重：
+
+```bash
+ASR_BACKEND=kotoba-whisper
+ASR_MODEL=kotoba-tech/kotoba-whisper-v2.0-faster
+```
+
+该选项包含 v2.0 核心识别模型，不包含 v2.2 的额外标点恢复和说话人分离后处理。
+
+也可以通过 OpenRouter 使用 Deepgram Nova-3：
+
+```bash
+ASR_BACKEND=openrouter
+ASR_MODEL=deepgram/nova-3
+OPENROUTER_API_KEY=sk-or-v1-...
+```
+
+后端请求 `verbose_json` 和 segment 时间戳。明确设置 `--source-language ja` 会使用日语识别模式；`auto` 对 Deepgram 使用 `language=multi`， multilingual 模式的准确率可能低于固定日语模式。OpenRouter 按音频秒数计费。
 
 如果本机 GPU 语音转文字报 `cublas64_12.dll` / `cudnn*.dll` 找不到，通常是 CUDA/cuDNN runtime 没在 Windows `PATH` 里。先确认 NVIDIA 驱动正常，再按 NVIDIA cuDNN Windows 文档安装运行时。
 
