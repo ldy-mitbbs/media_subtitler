@@ -940,8 +940,10 @@ class SubtitlePipeline:
         else:
             segments = []
             source_language = None
+            if progress_cb:
+                progress_cb(5, "Probing for embedded subtitles")
             embedded_subtitle = self._find_embedded_subtitle_stream(
-                media_path, language_hint=source_language_hint
+                media_path, language_hint=source_language_hint, progress_cb=progress_cb,
             )
             if embedded_subtitle:
                 if progress_cb:
@@ -1705,7 +1707,7 @@ class SubtitlePipeline:
             cursor = seg_end
         return segments
 
-    def _find_embedded_subtitle_stream(self, media_path, language_hint=None):
+    def _find_embedded_subtitle_stream(self, media_path, language_hint=None, progress_cb=None):
         ffprobe_path = _find_media_tool("ffprobe")
         if not ffprobe_path:
             return None
@@ -1726,12 +1728,17 @@ class SubtitlePipeline:
             "json",
             str(media_path),
         ]
+        # Stream discovery on an SMB recording can take longer than on disk.
+        # A timeout is inconclusive, so retry without reducing the probe window.
         try:
-            completed = subprocess.run(
-                cmd, capture_output=True, text=True, check=False, timeout=30,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError("Subtitle stream probing timed out after 30s") from exc
+            completed = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)
+        except subprocess.TimeoutExpired:
+            if progress_cb:
+                progress_cb(5, "Subtitle stream probe timed out; retrying with a 180s limit")
+            try:
+                completed = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError("Subtitle stream probing timed out after retry (180s)") from exc
         if completed.returncode != 0:
             return None
 

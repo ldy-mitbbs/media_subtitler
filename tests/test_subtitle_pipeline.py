@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -513,7 +514,38 @@ def test_broadcast_subtitles_follow_hd_program_before_language(hd_pid, mocker):
     assert selected["index"] == 9
     assert selected["stream_id"] == hd_pid
     assert "1440x1080" in selected["label"]
-    assert run.call_args.kwargs["timeout"] == 30
+    assert run.call_args.kwargs["timeout"] == 60
+
+
+def test_subtitle_probe_retries_same_command_after_timeout(mocker):
+    pipeline = _pipeline()
+    mocker.patch("shutil.which", return_value="/usr/bin/ffprobe")
+    response = mocker.Mock(returncode=0, stdout=json.dumps({"streams": [
+        {"index": 3, "codec_name": "arib_caption", "id": "0x1303"},
+    ]}))
+    run = mocker.patch("subprocess.run", side_effect=[
+        subprocess.TimeoutExpired("ffprobe", 60), response,
+    ])
+    progress = mocker.Mock()
+
+    result = pipeline._find_embedded_subtitle_stream("broadcast.ts", progress_cb=progress)
+
+    assert result["stream_id"] == "0x1303"
+    first, retry = run.call_args_list
+    assert first.args == retry.args
+    assert [first.kwargs["timeout"], retry.kwargs["timeout"]] == [60, 180]
+    progress.assert_called_once_with(5, "Subtitle stream probe timed out; retrying with a 180s limit")
+
+
+def test_subtitle_probe_reports_error_if_retry_times_out(mocker):
+    pipeline = _pipeline()
+    mocker.patch("shutil.which", return_value="/usr/bin/ffprobe")
+    run = mocker.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("ffprobe", 180))
+
+    with pytest.raises(RuntimeError, match="probing timed out after retry"):
+        pipeline._find_embedded_subtitle_stream("broadcast.ts")
+
+    assert run.call_count == 2
 
 
 def test_main_program_without_captions_does_not_borrow_mobile_captions(mocker):
