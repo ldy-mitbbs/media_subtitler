@@ -270,6 +270,57 @@ def test_translate_chunk_caps_output_tokens(mocker):
     assert spy.call_args.kwargs["max_tokens"] == _translation_token_budget(["こんにちは"])
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_truncated_openrouter_response_retries_same_batch_with_more_tokens(mocker, stream):
+    pipeline = _pipeline(
+        TRANSLATION_BACKEND="openrouter", TRANSLATION_MODEL="z-ai/glm-5.3-flash",
+        OPENROUTER_API_KEY="test-key",
+    )
+    texts = ["こんにちは", "さようなら"]
+    expected = [{"target": "你好"}, {"target": "再见"}]
+
+    def response(content, reason):
+        reply = mocker.MagicMock()
+        reply.__enter__.return_value = reply
+        reply.json.return_value = {"choices": [
+            {"message": {"content": content}, "finish_reason": reason},
+        ]}
+        reply.iter_lines.return_value = [
+            "data: " + json.dumps({"choices": [{"delta": {"content": content}}]}),
+            "data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": reason}]}),
+            'data: {"choices": [], "usage": {"completion_tokens": 10}}',
+            "data: [DONE]",
+        ]
+        return reply
+
+    post = mocker.patch.object(pipeline, "_translation_post", side_effect=[
+        response('{"items": [', "length"),
+        response(json.dumps({"items": expected}), "stop"),
+    ])
+    result = pipeline._translate_with_recovery(
+        texts, source_language="ja", stream_cb=(lambda _: None) if stream else None,
+    )
+
+    assert result == expected
+    first, retry = [call.kwargs["json"] for call in post.call_args_list]
+    assert first["max_tokens"] == _translation_token_budget(texts)
+    assert retry == {**first, "max_tokens": 2048}
+    assert pipeline._translation_error_count == 0
+
+
+def test_repeated_token_truncation_stops_without_splitting_at_ceiling(mocker):
+    pipeline = _pipeline(TRANSLATION_BACKEND="openrouter", OPENROUTER_API_KEY="test-key")
+    request = mocker.patch.object(
+        pipeline, "_request_openai_compatible_translation", return_value=("", "length"),
+    )
+    with pytest.raises(FatalTranslationError, match="token limit \\(16384\\)"):
+        pipeline._translate_with_recovery(["こんにちは", "さようなら"], source_language="ja")
+
+    payloads = [call.args[2] for call in request.call_args_list]
+    assert [payload["max_tokens"] for payload in payloads][1:] == [2048, 4096, 8192, 16384]
+    assert all(payload["messages"] == payloads[0]["messages"] for payload in payloads)
+
+
 def test_fallback_keeps_source_text_when_a_single_line_wont_parse(mocker):
     """One pathological line must not throw away the rest of the run."""
     pipeline = _pipeline()

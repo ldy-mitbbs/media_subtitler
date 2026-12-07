@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import functools
 import html
 import json
+import logging
 import os
 import re
 import shutil
@@ -332,7 +333,7 @@ def _collapse_degenerate_repeats(segments):
 
 
 def _translation_token_budget(texts):
-    """Output-token cap for one translation request.
+    """Initial output-token cap for one translation request.
 
     Without a cap, a model that starts echoing a repetitive line burns the
     provider's full default (8192 on DeepSeek) before returning a truncated,
@@ -3431,6 +3432,30 @@ class SubtitlePipeline:
 
         url = f"{base_url.rstrip('/')}/chat/completions"
 
+        while True:
+            if self._active_cancel_event is not None and self._active_cancel_event.is_set():
+                raise FatalTranslationError("Translation cancelled by user")
+            content, finish_reason = self._request_openai_compatible_translation(
+                url, headers, payload, stream_cb,
+            )
+            if finish_reason not in ("length", "max_tokens"):
+                return content
+
+            token_limit = payload.get("max_tokens")
+            retry_ceiling = 16384
+            if token_limit is None or token_limit >= retry_ceiling:
+                raise FatalTranslationError(
+                    f"Translation output hit its token limit ({token_limit or 'provider default'}); "
+                    "cannot increase the limit further"
+                )
+            next_limit = min(retry_ceiling, max(2048, token_limit * 2))
+            logging.getLogger(__name__).warning(
+                "%s translation hit its %d-token limit; retrying the same request with %d tokens",
+                self.translation_model, token_limit, next_limit,
+            )
+            payload = {**payload, "max_tokens": next_limit}
+
+    def _request_openai_compatible_translation(self, url, headers, payload, stream_cb):
         if stream_cb:
             with self._translation_post(
                 url,
@@ -3441,6 +3466,7 @@ class SubtitlePipeline:
             ) as response:
                 response.raise_for_status()
                 chunks = []
+                finish_reason = None
                 for raw in response.iter_lines(decode_unicode=True):
                     if not raw:
                         continue
@@ -3461,12 +3487,14 @@ class SubtitlePipeline:
                     choices = packet.get("choices") or []
                     if not choices:
                         continue
-                    delta = choices[0].get("delta") or {}
+                    choice = choices[0]
+                    finish_reason = choice.get("finish_reason") or finish_reason
+                    delta = choice.get("delta") or {}
                     piece = delta.get("content") or ""
                     if piece:
                         chunks.append(piece)
                         stream_cb(piece)
-                return "".join(chunks)
+                return "".join(chunks), finish_reason
 
         response = self._post_with_rate_limit_retry(
             url, headers=headers, json=payload, timeout=self.translation_timeout
@@ -3476,8 +3504,10 @@ class SubtitlePipeline:
         self._record_usage(data.get("usage"))
         choices = data.get("choices") or []
         if not choices:
-            return ""
-        return choices[0].get("message", {}).get("content", "") or ""
+            return "", None
+        choice = choices[0]
+        content = (choice.get("message") or {}).get("content") or ""
+        return content, choice.get("finish_reason")
 
     def _post_with_rate_limit_retry(self, url, *, max_retries=3, **kwargs):
         """POST that respects OpenRouter / standard rate-limit headers.
