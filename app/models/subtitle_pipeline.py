@@ -356,9 +356,10 @@ def write_srt(segments, output_path):
 
 DEFAULT_ASS_PLAY_RES = (1920, 1080)
 ASS_HORIZONTAL_MARGIN = 144
-ASS_VERTICAL_MARGIN = 12
-ASS_SOURCE_FONT_SIZE = 44
+ASS_VERTICAL_MARGIN = 28
+ASS_SOURCE_FONT_SIZE = 46
 ASS_TRANSLATION_FONT_SIZE = 50
+ASS_BOX_PADDING = 6
 
 # Font names are baked into the .ass as plain strings. libass can substitute a
 # *glyph* from another font, but only once the named font itself resolves --
@@ -584,14 +585,15 @@ def write_bilingual_ass(segments, output_path, play_res=None):
     source_font = ass_source_font()
     translation_font = ass_translation_font()
 
-    # Font size and margins below are tuned against DEFAULT_ASS_PLAY_RES
-    # (1920x1080). Scale them to the actual PlayRes so a low-resolution
-    # source (e.g. a 320x240 clip) doesn't end up with subtitles sized as if
-    # the frame were 1080p tall -- at PlayResY=240 a fixed 50pt font is ~21%
-    # of the frame height instead of the intended ~4.6%.
+    # Font size, box padding, and margins below are tuned against
+    # DEFAULT_ASS_PLAY_RES (1920x1080). Scale them to the actual PlayRes so a
+    # low-resolution source (e.g. a 320x240 clip) doesn't end up with subtitles
+    # sized as if the frame were 1080p tall -- at PlayResY=240 a fixed 50pt
+    # font is ~21% of the frame height instead of the intended ~4.6%.
     scale = play_res_y / DEFAULT_ASS_PLAY_RES[1]
     source_font_size = max(1, round(ASS_SOURCE_FONT_SIZE * scale))
     translation_font_size = max(1, round(ASS_TRANSLATION_FONT_SIZE * scale))
+    box_padding = max(1, round(ASS_BOX_PADDING * scale))
     horizontal_margin = max(0, round(ASS_HORIZONTAL_MARGIN * scale))
     vertical_margin = max(0, round(ASS_VERTICAL_MARGIN * scale))
 
@@ -606,8 +608,8 @@ LayoutResY: {play_res_y}
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Source,{source_font},{source_font_size},&H00F7DFA6,&H000000FF,&H00131313,&H99000000,0,0,0,0,100,100,0,0,1,2,0,8,{horizontal_margin},{horizontal_margin},{vertical_margin},1
-Style: Translation,{translation_font},{translation_font_size},&H00FFFFFF,&H000000FF,&H00131313,&H99000000,0,0,0,0,100,100,0,0,1,2,0,8,{horizontal_margin},{horizontal_margin},{vertical_margin},1
+Style: Source,{source_font},{source_font_size},&H00F7DFA6,&H000000FF,&H70131313,&H70000000,0,0,0,0,100,100,0,0,3,{box_padding},0,8,{horizontal_margin},{horizontal_margin},{vertical_margin},1
+Style: Translation,{translation_font},{translation_font_size},&H00FFFFFF,&H000000FF,&H70131313,&H70000000,0,0,0,0,100,100,0,0,3,{box_padding},0,8,{horizontal_margin},{horizontal_margin},{vertical_margin},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

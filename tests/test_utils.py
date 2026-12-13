@@ -121,6 +121,9 @@ class TestBilingualASS:
                   if line.startswith(("Style: Source,", "Style: Translation,"))]
         assert len(styles) == 2
         assert all(style.split(",")[18] == "8" for style in styles)
+        assert all(style.split(",")[5] == "&H70131313" for style in styles)
+        assert all(style.split(",")[7] == "0" for style in styles)
+        assert all(style.split(",")[15:18] == ["3", "6", "0"] for style in styles)
 
     def test_write_bilingual_ass_falls_back_to_default_play_resolution(self, tmp_path):
         path = tmp_path / "out.ass"
@@ -158,7 +161,7 @@ class TestBilingualASS:
         # The font name is resolved against the host's fonts, so assert the
         # style exists at the right size rather than pinning a specific family.
         assert f"Style: Translation,{ass_translation_font()},50" in content
-        assert "Source,,144,144,12,," in content
+        assert "Source,,144,144,28,," in content
         assert "接下来凉\\N鞋和出游" in content
         assert long_translation not in content
 
