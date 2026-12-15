@@ -3,7 +3,7 @@
 ## Python Environment
 
 - Use the repository virtual environment at `.venv` (gitignored; it may not exist yet).
-- Supported Python: 3.10–3.12, the versions CI tests. Prefer 3.12. Newer versions
+- Supported Python: 3.10–3.14, the versions CI tests. Prefer 3.12. Newer versions
   (e.g. 3.15) cannot install `faster-whisper`'s dependencies.
 - Create it if missing:
 
@@ -36,6 +36,6 @@
 
 - Tests marked `integration` (also `ollama`, `openrouter`, `deepseek`, `slow`) call real
   services or load models; run them only when the needed daemon or API key is available.
-- CI (`.github/workflows/ci.yml`) runs unit tests on Python 3.10–3.12 for pushes and PRs
+- CI (`.github/workflows/ci.yml`) runs unit tests on Python 3.10–3.14 for pushes and PRs
   to `main`, plus an Ollama integration job and a weekly scheduled run. Check it with
   `gh run list` after pushing.
