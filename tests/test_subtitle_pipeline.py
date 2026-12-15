@@ -1656,7 +1656,10 @@ def test_qwen_missing_alignment_is_not_silently_estimated(mocker, tmp_path):
     pipeline = _pipeline(ASR_BACKEND="qwen3-asr")
     mocker.patch.object(pipeline, "_extract_audio_mono_16k")
     mocker.patch.object(pipeline, "_qwen_asr_device", return_value="cpu")
+    mocker.patch.object(pipeline, "_qwen_asr_dtype", return_value="float32")
     mocker.patch("app.models.subtitle_pipeline._find_media_tool", return_value="ffmpeg")
+    # qwen-asr and torch are optional extras; mock both so this runs without them.
+    mocker.patch("app.models.subtitle_pipeline.torch", mocker.MagicMock())
     factory = mocker.patch("app.models.subtitle_pipeline.Qwen3ASRModel")
     factory.from_pretrained.return_value.transcribe.return_value = [SimpleNamespace(text="こんにちは", time_stamps=None)]
     with pytest.raises(RuntimeError, match="valid forced-alignment"):
