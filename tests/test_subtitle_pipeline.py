@@ -304,6 +304,7 @@ def test_truncated_openrouter_response_retries_same_batch_with_more_tokens(mocke
 
     assert result == expected
     first, retry = [call.kwargs["json"] for call in post.call_args_list]
+    assert first["reasoning"] == {"effort": "low"}
     assert first["max_tokens"] == _translation_token_budget(texts)
     assert retry == {**first, "max_tokens": 2048}
     assert pipeline._translation_error_count == 0
@@ -318,6 +319,7 @@ def test_repeated_token_truncation_stops_without_splitting_at_ceiling(mocker):
         pipeline._translate_with_recovery(["こんにちは", "さようなら"], source_language="ja")
 
     payloads = [call.args[2] for call in request.call_args_list]
+    assert all("reasoning" not in payload for payload in payloads)
     assert [payload["max_tokens"] for payload in payloads][1:] == [2048, 4096, 8192, 16384]
     assert all(payload["messages"] == payloads[0]["messages"] for payload in payloads)
 

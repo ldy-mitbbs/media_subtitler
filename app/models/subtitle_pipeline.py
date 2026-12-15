@@ -3147,7 +3147,8 @@ class SubtitlePipeline:
             f"You are translating subtitles from {source_name} spoken dialogue into {target_name}. "
             "Return strict JSON only with this shape: "
             "{\"items\": [{\"target\": \"...\"}]}. "
-            "Each item corresponds to one input subtitle line, in order. "
+            f"Return exactly {len(texts)} items, one for each input subtitle line, in order. "
+            "Keep every line separate, including repeats and sentence fragments. "
             "Translate the meaning naturally for spoken subtitles: keep emotion, tone, and "
             "pacing; avoid literal word-for-word renderings. Use polite or casual register to "
             "match the speaker. Keep proper nouns intact. Do not add explanations, notes, "
@@ -3350,6 +3351,10 @@ class SubtitlePipeline:
             extra_headers["HTTP-Referer"] = self.openrouter_referer
         if self.openrouter_app_title:
             extra_headers["X-Title"] = self.openrouter_app_title
+        extra_payload = None
+        if (self.translation_model or "").strip().lower() == "z-ai/glm-5.3-flash":
+            # Reasoning shares the output budget with the subtitle JSON.
+            extra_payload = {"reasoning": {"effort": "low"}}
         return self._chat_completion_openai_compatible(
             base_url=self.openrouter_base_url,
             api_key=self.openrouter_api_key,
@@ -3358,6 +3363,7 @@ class SubtitlePipeline:
             stream_cb=stream_cb,
             json_mode=json_mode,
             max_tokens=max_tokens,
+            extra_payload=extra_payload,
         )
 
     def _chat_completion_lmstudio(self, messages, stream_cb=None, json_mode=False, max_tokens=None):
