@@ -1862,9 +1862,8 @@ class SubtitlePipeline:
                 "error",
                 # Broadcast TS files carry ~10 streams (multi-audio + ARIB
                 # caption/data); default probesize can miss the caption PID.
-                # fix_sub_duration gives ARIB cues sane end times (otherwise
-                # the SRT shows end = start + entire remaining duration).
-                "-fix_sub_duration",
+                # No -fix_sub_duration here: ARIB uses _extract_arib_layout,
+                # and for text tracks it drops the final cue.
                 "-analyzeduration",
                 "200M",
                 "-probesize",
@@ -3147,7 +3146,7 @@ class SubtitlePipeline:
             f"You are translating subtitles from {source_name} spoken dialogue into {target_name}. "
             "Return strict JSON only with this shape: "
             "{\"items\": [{\"target\": \"...\"}]}. "
-            f"Return exactly {len(texts)} items, one for each input subtitle line, in order. "
+            f"Return exactly {len(texts)} {'item' if len(texts) == 1 else 'items'}, one for each input subtitle line, in order. "
             "Keep every line separate, including repeats and sentence fragments. "
             "Translate the meaning naturally for spoken subtitles: keep emotion, tone, and "
             "pacing; avoid literal word-for-word renderings. Use polite or casual register to "

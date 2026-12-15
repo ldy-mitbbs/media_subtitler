@@ -95,6 +95,10 @@ jobs:
       - name: Run Ollama integration tests
         run: pytest -v --run-integration --run-slow -m "ollama"
 
+      - name: Show Ollama server log
+        if: failure()
+        run: tail -n 200 /tmp/ollama.log
+
   integration-openrouter:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[run-integration]')
     runs-on: ubuntu-latest

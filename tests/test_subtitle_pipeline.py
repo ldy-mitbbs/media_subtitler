@@ -805,6 +805,8 @@ def test_process_uses_embedded_subtitles_before_whisper(tmp_path, mocker):
     ffmpeg_cmd = seen["cmd"]
     map_arg = ffmpeg_cmd.index("-map")
     assert ffmpeg_cmd[map_arg:map_arg + 2] == ["-map", "0:2"]
+    # -fix_sub_duration drops the final cue of text subtitle tracks.
+    assert "-fix_sub_duration" not in ffmpeg_cmd
 
 
 def test_process_stops_when_embedded_subtitle_extract_fails(tmp_path, mocker):
