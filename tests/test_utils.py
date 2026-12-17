@@ -162,8 +162,27 @@ class TestBilingualASS:
         # style exists at the right size rather than pinning a specific family.
         assert f"Style: Translation,{ass_translation_font()},50" in content
         assert "Source,,144,144,28,," in content
-        assert "接下来凉\\N鞋和出游" in content
+        assert "接下来凉\\N{\\fs12\\alpha&HFF&\\bord0}\\h\\N{\\rTranslation}鞋和出游" in content
         assert long_translation not in content
+
+    def test_write_bilingual_ass_spaces_lines_so_padded_boxes_do_not_overlap(self, tmp_path):
+        # BorderStyle=3 boxes extend Outline px past every line, so libass
+        # overlaps adjacent lines' boxes by 2x padding unless we add space.
+        path = tmp_path / "out.ass"
+        write_bilingual_ass(
+            [{"start": 1.0, "end": 2.0, "source_text": "源", "target_text": "译"}],
+            path,
+            play_res=(1920, 1080),
+        )
+
+        dialogue = next(
+            line for line in path.read_text(encoding="utf-8-sig").splitlines()
+            if line.startswith("Dialogue:")
+        )
+        # 6px padding -> 12px spacer, plus a 6px gap between the two blocks.
+        assert dialogue.endswith(
+            r"{\rSource}源\N{\fs18\alpha&HFF&\bord0}\h\N{\rTranslation}译"
+        )
 
     def test_detect_video_play_res_reads_first_video_stream(self, monkeypatch, tmp_path):
         class Completed:

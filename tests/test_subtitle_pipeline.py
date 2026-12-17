@@ -441,7 +441,12 @@ def test_process_skip_transcription_uses_existing_orig_srt(tmp_path, mocker):
     assert "Style: Source" in styled_text
     assert "Style: Translation" in styled_text
     assert styled_text.count("Dialogue: 0,0:00:00.00,0:00:01.00,Source") == 1
-    assert r"{\rSource}안녕\N먼저 갈게요\N{\rTranslation}你好\N我先走了" in styled_text
+    line = r"\N{\fs12\alpha&HFF&\bord0}\h\N"
+    block = r"\N{\fs18\alpha&HFF&\bord0}\h\N"
+    assert (
+        rf"{{\rSource}}안녕{line}{{\rSource}}먼저 갈게요{block}"
+        rf"{{\rTranslation}}你好{line}{{\rTranslation}}我先走了"
+    ) in styled_text
 
 
 def test_process_skip_transcription_requires_existing_orig_srt(tmp_path):

@@ -341,7 +341,8 @@ class TestOllamaIntegration:
         assert bilingual_ass.count("Dialogue: 0,") == 2
         assert r"{\rSource}こんにちは" in bilingual_ass
         assert r"{\rSource}これは字幕テスト" in bilingual_ass
-        assert r"です\N{\rTranslation}" in bilingual_ass
+        # PlayResY 360: 2px box padding -> 4px line spacer + 2px block gap.
+        assert r"です\N{\fs6\alpha&HFF&\bord0}\h\N{\rTranslation}" in bilingual_ass
         assert r"{\rTranslation}" in bilingual_ass
 
 

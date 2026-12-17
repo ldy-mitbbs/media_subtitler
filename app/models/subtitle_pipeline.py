@@ -360,6 +360,9 @@ ASS_VERTICAL_MARGIN = 28
 ASS_SOURCE_FONT_SIZE = 46
 ASS_TRANSLATION_FONT_SIZE = 50
 ASS_BOX_PADDING = 6
+# Extra space between the source block and the translation block, on top of
+# the spacer that keeps the padded boxes from overlapping (see _ass_line_break).
+ASS_BLOCK_GAP = 6
 
 # Font names are baked into the .ass as plain strings. libass can substitute a
 # *glyph* from another font, but only once the named font itself resolves --
@@ -580,6 +583,25 @@ def detect_video_play_res(media_path):
     return DEFAULT_ASS_PLAY_RES
 
 
+def _ass_line_break(spacer_size):
+    r"""Hard line break that keeps BorderStyle=3 boxes from overlapping.
+
+    libass pads every line's box by Outline on all sides but advances lines by
+    font height alone, so the boxes of consecutive lines overlap by twice the
+    padding (a darker strip with translucent boxes). An invisible, borderless
+    spacer line of ``spacer_size`` pushes the next line down by at least that.
+    """
+    return rf"\N{{\fs{spacer_size}\alpha&HFF&\bord0}}\h\N"
+
+
+def _ass_block(text, style, play_res_x, font_size, spacer_size):
+    lines = _wrap_ass_text(text, play_res_x, font_size).split("\n")
+    start = rf"{{\r{style}}}"
+    return start + (_ass_line_break(spacer_size) + start).join(
+        escape_ass_text(line) for line in lines
+    )
+
+
 def write_bilingual_ass(segments, output_path, play_res=None):
     play_res_x, play_res_y = _normalize_ass_play_res(play_res)
     source_font = ass_source_font()
@@ -596,6 +618,8 @@ def write_bilingual_ass(segments, output_path, play_res=None):
     box_padding = max(1, round(ASS_BOX_PADDING * scale))
     horizontal_margin = max(0, round(ASS_HORIZONTAL_MARGIN * scale))
     vertical_margin = max(0, round(ASS_VERTICAL_MARGIN * scale))
+    line_spacer = 2 * box_padding
+    block_spacer = line_spacer + max(1, round(ASS_BLOCK_GAP * scale))
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -633,16 +657,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
             if not source:
                 continue
-            source_text = r"{\rSource}" + escape_ass_text(
-                _wrap_ass_text(source, play_res_x, source_font_size)
-            )
+            text = _ass_block(source, "Source", play_res_x, source_font_size, line_spacer)
             if translation:
-                translation_text = r"{\rTranslation}" + escape_ass_text(
-                    _wrap_ass_text(translation, play_res_x, translation_font_size)
+                text += _ass_line_break(block_spacer) + _ass_block(
+                    translation, "Translation", play_res_x, translation_font_size, line_spacer
                 )
-                text = source_text + r"\N" + translation_text
-            else:
-                text = source_text
             f.write(
                 f"Dialogue: 0,{start},{end},Source,,"
                 f"{horizontal_margin},{horizontal_margin},{vertical_margin},,"
