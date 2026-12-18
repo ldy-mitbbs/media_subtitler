@@ -1482,6 +1482,26 @@ def _whispercpp_pipeline(tmp_path, mocker, votes):
     return pipeline, mock_run, media_path
 
 
+def test_whispercpp_cancel_stops_and_reaps_child(mocker):
+    import subprocess
+    import threading
+
+    cancel = threading.Event()
+    proc = mocker.patch("app.models.subtitle_pipeline.subprocess.Popen").return_value.__enter__.return_value
+
+    def communicate(timeout=None):
+        if timeout is not None:
+            cancel.set()
+            raise subprocess.TimeoutExpired("whisper-cli", timeout)
+        return b"", b""
+
+    proc.communicate.side_effect = communicate
+    with pytest.raises(RuntimeError, match="cancelled"):
+        _pipeline()._run_whispercpp_command(["whisper-cli"], cancel)
+    proc.kill.assert_called_once_with()
+    proc.communicate.assert_called_with()
+
+
 def test_whispercpp_auto_hint_triggers_vote_and_uses_winner(tmp_path, mocker):
     pipeline, mock_run, media_path = _whispercpp_pipeline(
         tmp_path, mocker, votes=["en", "ja", "ja", "ja", "ko"]

@@ -2324,6 +2324,24 @@ class SubtitlePipeline:
 
         return segments, getattr(info, "language", language_hint or "unknown")
 
+    @staticmethod
+    def _run_whispercpp_command(cmd, cancel_event):
+        """Drain whisper-cli output while allowing a job restart to stop it."""
+        if cancel_event is None:
+            return subprocess.run(cmd, capture_output=True, check=False)
+        if cancel_event.is_set():
+            raise RuntimeError("cancelled")
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            while True:
+                try:
+                    stdout, stderr = proc.communicate(timeout=0.25)
+                    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+                except subprocess.TimeoutExpired:
+                    if cancel_event.is_set():
+                        proc.kill()
+                        proc.communicate()
+                        raise RuntimeError("cancelled") from None
+
     def _transcribe_with_whispercpp(self, media_path, progress_cb=None, language_hint=None):
         command_path = _find_media_tool(self.whisper_cpp_command)
         if not command_path:
@@ -2390,7 +2408,7 @@ class SubtitlePipeline:
             if self.whisper_cpp_threads > 0:
                 cmd.extend(["-t", str(self.whisper_cpp_threads)])
 
-            completed = subprocess.run(cmd, capture_output=True, check=False)
+            completed = self._run_whispercpp_command(cmd, self._active_cancel_event)
             if completed.returncode != 0:
                 stderr = (
                     completed.stderr.decode("utf-8", errors="replace").strip()
@@ -2689,10 +2707,7 @@ class SubtitlePipeline:
                 ]
                 if self.whisper_cpp_threads > 0:
                     detect_cmd.extend(["-t", str(self.whisper_cpp_threads)])
-                completed = subprocess.run(
-                    detect_cmd, capture_output=True, text=True,
-                    errors="replace", check=False,
-                )
+                completed = self._run_whispercpp_command(detect_cmd, cancel_event)
                 vote = None
                 json_path = detect_base.with_suffix(".json")
                 if completed.returncode == 0 and json_path.exists():
