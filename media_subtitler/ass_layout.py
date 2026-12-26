@@ -1,8 +1,9 @@
 """Place ARIB captions at the top and add a translation beneath each row.
 
 This deliberately handles static, positioned ARIB output, not arbitrary ASS
-typesetting. Playback retains the broadcast font size and character grid with a
-translucent dark background. Simultaneous source events and ruby move as one
+typesetting. The bilingual file shrinks the Japanese (SOURCE_SCALE) so that the
+translation is the larger text; the translation-only overlay cannot, because
+the player draws the embedded Japanese. Captions get a translucent dark background. Simultaneous source events and ruby move as one
 block, preserving their relative positions. Stacked bilingual rows share one
 translation size; the upper Japanese row and its ruby move up when needed to
 make room. Unsupported geometry or unrecoverable space raises a clear error.
@@ -10,12 +11,19 @@ make room. Unsupported geometry or unrecoverable space raises a clear error.
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
 CACHE_MARKER = "; Media Subtitler ARIB layout v1"
 _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
+
+
+# Sizes are ASS Fontsize values on a 540-line canvas. Broadcast body text is 36
+# with rows 60 apart, so a 24 + 30 pair still fits in one row pitch.
+SOURCE_SCALE = 2 / 3
+BILINGUAL_TRANSLATION_SIZE = 30
+OVERLAY_TRANSLATION_SIZE = 24
 
 
 class LayoutError(ValueError):
@@ -54,6 +62,17 @@ def _plain(text):
 def _escape(text):
     # Model output must never introduce ASS commands, hard breaks or drawings.
     return " ".join(text.split()).replace("\\", "＼").replace("{", "｛").replace("}", "｝")
+
+
+def _annotates(ruby, row):
+    """Whether a small caption is the reading aid printed just above ``row``."""
+    return (
+        _overlap(ruby, row)
+        and ruby["height"] <= row["height"] * 0.65
+        and 0 <= row["y"] - ruby["y"] - ruby["height"] <= row["height"] * 0.6
+        and ruby["x"] < row["x"] + row["width"]
+        and ruby["x"] + ruby["width"] > row["x"]
+    )
 
 
 def _overlap(a, b):
@@ -116,7 +135,49 @@ class AribLayout:
             for s, r in zip(segments, self.rows)
         )
 
+    def _scaled_source(self, scale):
+        """Return a copy whose Japanese is ``scale`` times the broadcast size.
+
+        Each row shrinks toward its own top-left corner, carrying its color
+        runs and ruby along, so the relative character grid is preserved.
+        """
+        anchors = {i: row for row in self.rows for i in row["event_indices"]}
+        events, boxes = list(self.events), []
+        for box in self.boxes:
+            index = box["event_index"]
+            anchor = anchors.get(index) or next(
+                (row for row in self.rows if _annotates(box, row)), box)
+            scaled = dict(
+                box,
+                x=anchor["x"] + (box["x"] - anchor["x"]) * scale,
+                y=anchor["y"] + (box["y"] - anchor["y"]) * scale,
+                **{k: box[k] * scale for k in ("height", "display_height", "width")},
+            )
+            boxes.append(scaled)
+            fields = events[index].split(":", 1)[1].strip().split(",", len(self.event_format) - 1)
+            text = re.sub(
+                r"\\(fs|fsp|bord|[xy]bord|shad|[xy]shad)(" + _NUMBER + ")",
+                lambda m: rf"\{m.group(1)}{float(m.group(2)) * scale:g}", fields[-1],
+            )
+            text = re.sub(
+                r"\\pos\([^)]*\)", lambda m: rf"\pos({scaled['x']:g},{scaled['y']:g})", text, count=1)
+            # The style's size applies until an explicit \fs overrides it.
+            fields[-1] = rf"{{\fs{box['style_size'] * scale:g}}}" + text
+            events[index] = "Dialogue: " + ",".join(fields)
+        rows = [
+            dict(row, **{k: row[k] * scale for k in ("height", "display_height", "width")})
+            for row in self.rows
+        ]
+        return replace(self, events=events, boxes=boxes, rows=rows)
+
     def write(self, segments, output_path, font, include_source=True):
+        if include_source:
+            self._scaled_source(SOURCE_SCALE)._write(
+                segments, output_path, font, True, BILINGUAL_TRANSLATION_SIZE, SOURCE_SCALE)
+        else:
+            self._write(segments, output_path, font, False, OVERLAY_TRANSLATION_SIZE, 1)
+
+    def _write(self, segments, output_path, font, include_source, translation_size, source_scale):
         indexed = {}
         for segment in segments:
             row_id = segment.get("ass_row")
@@ -126,11 +187,12 @@ class AribLayout:
         if len(indexed) != len(self.rows):
             raise LayoutError("Translated captions do not match the original ASS rows")
 
+        translation_size *= self.height / 540
         name = "AribTranslation"
         while name in self.style_names:
             name += "_"
         values = {
-            "name": name, "fontname": font.replace(",", " "), "fontsize": f"{self.height * 24 / 540:g}",
+            "name": name, "fontname": font.replace(",", " "), "fontsize": f"{translation_size:g}",
             "primarycolour": "&H00FFFFFF", "secondarycolour": "&H00FFFFFF",
             "outlinecolour": "&H00000000", "backcolour": "&H00000000",
             "scalex": "100", "scaley": "100", "borderstyle": "1",
@@ -164,7 +226,7 @@ class AribLayout:
             targets.append(target)
             x = max(2.0, row["x"])
             width = self.width - x - gap
-            full_size = min(row["display_height"] * 0.85, self.height * 24 / 540)
+            full_size = min(row["display_height"] / source_scale * 0.85, translation_size)
             size_limits.append(min(full_size, width / max(1, _units(target) + 2)))
 
         by_timing = {}
@@ -245,7 +307,7 @@ class AribLayout:
                     bottom = min(bottom, box["y"] - 2)
             room = bottom - y - 2  # reserve the translation outline
             size = min(full_size, room)
-            minimum = min(row["height"] * 0.3, self.height / 54)
+            minimum = min(row["height"] / source_scale * 0.3, self.height / 54)
             placements[row_id] = {
                 "size": size, "minimum": minimum, "width": width,
                 "layer": str(layer), "start": row["start_ass"], "end": row["end_ass"],
@@ -281,13 +343,7 @@ class AribLayout:
                     continue
                 event_ids = set(row["event_indices"])
                 for box in self.boxes:
-                    is_ruby = (
-                        box.get("ruby") and _overlap(box, row)
-                        and box["height"] <= row["height"] * 0.65
-                        and 0 <= row["y"] - box["y"] - box["height"] <= row["height"] * 0.6
-                        and box["x"] < row["x"] + row["width"]
-                        and box["x"] + box["width"] > row["x"]
-                    )
+                    is_ruby = box.get("ruby") and _annotates(box, row)
                     if box["event_index"] in event_ids or is_ruby:
                         moved_events[box["event_index"]] = box["y"] + delta
         source_events = []
@@ -380,6 +436,7 @@ def read_arib_ass(path):
                 "width": _units(plain) * glyph_width + len(plain) * advance,
                 "text": plain, "layer": int(event.get("layer", 0)),
                 "event_index": len(events) - 1,
+                "style_size": float(style.get("fontsize", 36)),
             })
     if not width or not height or not style_format or not event_format:
         raise LayoutError("ARIB ASS is missing header or format rows")
@@ -391,12 +448,7 @@ def read_arib_ass(path):
         # Keep small reading annotations (ruby) in the source ASS, but translate
         # the associated main line only. Standalone small captions still count.
         box["ruby"] = any(
-            other is not box and _overlap(box, other)
-            and box["height"] <= other["height"] * 0.65
-            and 0 <= other["y"] - box["y"] - box["height"] <= other["height"] * 0.6
-            and box["x"] < other["x"] + other["width"]
-            and box["x"] + box["width"] > other["x"]
-            for other in boxes
+            other is not box and _annotates(box, other) for other in boxes
         )
         if not box["ruby"]:
             groups.setdefault((box["start"], box["end"], box["y"]), []).append(box)

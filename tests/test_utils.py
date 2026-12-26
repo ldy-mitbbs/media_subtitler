@@ -159,11 +159,32 @@ class TestBilingualASS:
         content = path.read_text(encoding="utf-8-sig")
 
         # The font name is resolved against the host's fonts, so assert the
-        # style exists at the right size rather than pinning a specific family.
-        assert f"Style: Translation,{ass_translation_font()},50" in content
+        # style exists rather than pinning a specific family.
+        assert f"Style: Translation,{ass_translation_font()}," in content
         assert "Source,,144,144,28,," in content
-        assert "接下来凉\\N{\\fs12\\alpha&HFF&\\bord0}\\h\\N{\\rTranslation}鞋和出游" in content
+        assert "接下来凉鞋和\\N{\\fs12\\alpha&HFF&\\bord0}\\h\\N{\\rTranslation}出游季节" in content
         assert long_translation not in content
+
+    @pytest.mark.parametrize("source_font,translation_font,sizes", [
+        ("Hiragino Sans", "Hiragino Sans GB", ("41", "51")),
+        ("Hiragino Sans", "Microsoft YaHei", ("41", "58")),
+        ("Noto Sans CJK JP", "Noto Sans CJK SC", ("46", "64")),
+    ])
+    def test_write_bilingual_ass_compensates_for_font_line_height(
+        self, monkeypatch, tmp_path, source_font, translation_font, sizes
+    ):
+        # libass sizes fonts by line height, so equal-looking text needs a
+        # different Fontsize per font. The translation must stay the larger one.
+        monkeypatch.setattr(
+            "app.models.subtitle_pipeline.ass_source_font", lambda: source_font)
+        monkeypatch.setattr(
+            "app.models.subtitle_pipeline.ass_translation_font", lambda: translation_font)
+        path = tmp_path / "out.ass"
+        write_bilingual_ass([], path, play_res=(1920, 1080))
+
+        content = path.read_text(encoding="utf-8-sig")
+        assert f"Style: Source,{source_font},{sizes[0]}," in content
+        assert f"Style: Translation,{translation_font},{sizes[1]}," in content
 
     def test_write_bilingual_ass_spaces_lines_so_padded_boxes_do_not_overlap(self, tmp_path):
         # BorderStyle=3 boxes extend Outline px past every line, so libass

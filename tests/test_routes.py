@@ -483,10 +483,18 @@ class TestOpenJobMedia:
         mocker.patch.object(Path, "is_file", lambda p: str(p) == "/Applications/mpv.app/Contents/MacOS/mpv" or original(p))
         spawn = mocker.patch("subprocess.Popen")
 
-        _open_media_with_player(media, media.with_suffix(".bilingual.ass"))
+        bilingual = media.with_suffix(".bilingual.ass")
+        _open_media_with_player(media, bilingual)
 
         cmd = spawn.call_args.args[0]
         assert cmd[0] == "/Applications/mpv.app/Contents/MacOS/mpv"
+        assert f"--sub-file={bilingual}" in cmd
+        assert not any("arib-translation.lua" in arg for arg in cmd)
+
+        # Without a bilingual ASS, fall back to the translation-only overlay.
+        _open_media_with_player(media, media.with_suffix(".orig.srt"))
+
+        cmd = spawn.call_args.args[0]
         assert any(arg.endswith("contrib/mpv/arib-translation.lua") for arg in cmd)
         assert not any(arg.startswith("--sub-file=") for arg in cmd)
 

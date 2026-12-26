@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import tempfile
@@ -357,8 +358,23 @@ def write_srt(segments, output_path):
 DEFAULT_ASS_PLAY_RES = (1920, 1080)
 ASS_HORIZONTAL_MARGIN = 144
 ASS_VERTICAL_MARGIN = 28
-ASS_SOURCE_FONT_SIZE = 46
-ASS_TRANSLATION_FONT_SIZE = 50
+# On-screen size of one full-width character, in pixels at 1080p. This is not
+# the ASS Fontsize: libass scales a font so that its *line height* equals
+# Fontsize, so the same number gives different glyph sizes per font (at 50,
+# PingFang SC draws 36px characters but Hiragino Sans GB draws 43px ones).
+# _ass_font_size converts using the ratios below.
+ASS_SOURCE_GLYPH_SIZE = 32
+ASS_TRANSLATION_GLYPH_SIZE = 44
+# Line height / em, i.e. (usWinAscent + usWinDescent) / unitsPerEm.
+ASS_FONT_LINE_HEIGHTS = {
+    "Noto Sans CJK JP": 1.448,
+    "Noto Sans CJK SC": 1.448,
+    "Hiragino Sans": 1.28,
+    "Hiragino Sans GB": 1.162,
+    "PingFang SC": 1.4,
+    "Microsoft YaHei": 1.32,
+}
+ASS_DEFAULT_FONT_LINE_HEIGHT = 1.3
 ASS_BOX_PADDING = 6
 # Extra space between the source block and the translation block, on top of
 # the spacer that keeps the padded boxes from overlapping (see _ass_line_break).
@@ -417,7 +433,15 @@ def ass_source_font():
 
 
 def ass_translation_font():
-    return _resolve_font(ASS_TRANSLATION_FONT_CANDIDATES, "Microsoft YaHei")
+    # macOS usually has no fc-match, and YaHei is not installed there.
+    fallback = "Hiragino Sans GB" if sys.platform == "darwin" else "Microsoft YaHei"
+    return _resolve_font(ASS_TRANSLATION_FONT_CANDIDATES, fallback)
+
+
+def _ass_font_size(font, glyph_size):
+    """Return the ASS Fontsize that draws ``font`` at ``glyph_size`` pixels."""
+    line_height = ASS_FONT_LINE_HEIGHTS.get(font, ASS_DEFAULT_FONT_LINE_HEIGHT)
+    return max(1, round(glyph_size * line_height))
 
 
 def _normalize_ass_play_res(play_res=None):
@@ -491,9 +515,9 @@ def _ass_char_display_units(char):
     return 0.85
 
 
-def _ass_wrap_unit_limit(play_res_x, font_size, margin=ASS_HORIZONTAL_MARGIN):
-    usable_width = max(font_size * 8, play_res_x - (margin * 2))
-    return max(8, int(usable_width / (font_size * 0.92)))
+def _ass_wrap_unit_limit(play_res_x, glyph_size, margin=ASS_HORIZONTAL_MARGIN):
+    usable_width = max(glyph_size * 8, play_res_x - (margin * 2))
+    return max(8, int(usable_width / glyph_size))
 
 
 def _wrap_ass_plain_line(line, unit_limit):
@@ -531,8 +555,8 @@ def _wrap_ass_plain_line(line, unit_limit):
     return [line for line in wrapped if line]
 
 
-def _wrap_ass_text(text, play_res_x, font_size):
-    unit_limit = _ass_wrap_unit_limit(play_res_x, font_size)
+def _wrap_ass_text(text, play_res_x, glyph_size):
+    unit_limit = _ass_wrap_unit_limit(play_res_x, glyph_size)
     lines = []
     for raw_line in (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         lines.extend(_wrap_ass_plain_line(raw_line, unit_limit))
@@ -594,8 +618,8 @@ def _ass_line_break(spacer_size):
     return rf"\N{{\fs{spacer_size}\alpha&HFF&\bord0}}\h\N"
 
 
-def _ass_block(text, style, play_res_x, font_size, spacer_size):
-    lines = _wrap_ass_text(text, play_res_x, font_size).split("\n")
+def _ass_block(text, style, play_res_x, glyph_size, spacer_size):
+    lines = _wrap_ass_text(text, play_res_x, glyph_size).split("\n")
     start = rf"{{\r{style}}}"
     return start + (_ass_line_break(spacer_size) + start).join(
         escape_ass_text(line) for line in lines
@@ -613,8 +637,10 @@ def write_bilingual_ass(segments, output_path, play_res=None):
     # sized as if the frame were 1080p tall -- at PlayResY=240 a fixed 50pt
     # font is ~21% of the frame height instead of the intended ~4.6%.
     scale = play_res_y / DEFAULT_ASS_PLAY_RES[1]
-    source_font_size = max(1, round(ASS_SOURCE_FONT_SIZE * scale))
-    translation_font_size = max(1, round(ASS_TRANSLATION_FONT_SIZE * scale))
+    source_glyph_size = ASS_SOURCE_GLYPH_SIZE * scale
+    translation_glyph_size = ASS_TRANSLATION_GLYPH_SIZE * scale
+    source_font_size = _ass_font_size(source_font, source_glyph_size)
+    translation_font_size = _ass_font_size(translation_font, translation_glyph_size)
     box_padding = max(1, round(ASS_BOX_PADDING * scale))
     horizontal_margin = max(0, round(ASS_HORIZONTAL_MARGIN * scale))
     vertical_margin = max(0, round(ASS_VERTICAL_MARGIN * scale))
@@ -657,10 +683,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
             if not source:
                 continue
-            text = _ass_block(source, "Source", play_res_x, source_font_size, line_spacer)
+            text = _ass_block(source, "Source", play_res_x, source_glyph_size, line_spacer)
             if translation:
                 text += _ass_line_break(block_spacer) + _ass_block(
-                    translation, "Translation", play_res_x, translation_font_size, line_spacer
+                    translation, "Translation", play_res_x, translation_glyph_size, line_spacer
                 )
             f.write(
                 f"Dialogue: 0,{start},{end},Source,,"
