@@ -18,6 +18,7 @@ from app.models.subtitle_pipeline import (
     parse_srt_timestamp,
     read_srt,
     write_bilingual_ass,
+    ass_source_font,
     ass_translation_font,
     write_srt,
 )
@@ -166,8 +167,8 @@ class TestBilingualASS:
         assert long_translation not in content
 
     @pytest.mark.parametrize("source_font,translation_font,sizes", [
-        ("Hiragino Sans", "Hiragino Sans GB", ("41", "51")),
-        ("Hiragino Sans", "Microsoft YaHei", ("41", "58")),
+        ("Hiragino Sans W3", "Hiragino Sans GB W3", ("41", "51")),
+        ("Hiragino Sans W3", "Microsoft YaHei", ("41", "58")),
         ("Noto Sans CJK JP", "Noto Sans CJK SC", ("46", "64")),
     ])
     def test_write_bilingual_ass_compensates_for_font_line_height(
@@ -185,6 +186,22 @@ class TestBilingualASS:
         content = path.read_text(encoding="utf-8-sig")
         assert f"Style: Source,{source_font},{sizes[0]}," in content
         assert f"Style: Translation,{translation_font},{sizes[1]}," in content
+
+    def test_hiragino_fonts_are_named_with_their_weight(self, monkeypatch):
+        # libass on macOS does not match the bare family names.
+        monkeypatch.setattr(
+            "app.models.subtitle_pipeline._resolve_font", lambda candidates, fallback: fallback)
+        monkeypatch.setattr("app.models.subtitle_pipeline.sys.platform", "darwin")
+        assert ass_source_font() == "Hiragino Sans W3"
+        assert ass_translation_font() == "Hiragino Sans GB W3"
+
+    def test_translation_only_ass_uses_larger_text(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(
+            "app.models.subtitle_pipeline.ass_translation_font", lambda: "Hiragino Sans GB W3")
+        path = tmp_path / "out.ass"
+        write_bilingual_ass([], path, play_res=(1920, 1080), include_source=False)
+
+        assert "Style: Translation,Hiragino Sans GB W3,79," in path.read_text(encoding="utf-8-sig")
 
     def test_write_bilingual_ass_spaces_lines_so_padded_boxes_do_not_overlap(self, tmp_path):
         # BorderStyle=3 boxes extend Outline px past every line, so libass

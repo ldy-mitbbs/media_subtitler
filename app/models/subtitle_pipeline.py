@@ -399,14 +399,15 @@ ASS_VERTICAL_MARGIN = 48
 # _ass_font_size converts using the ratios below.
 ASS_SOURCE_GLYPH_SIZE = 32
 ASS_TRANSLATION_GLYPH_SIZE = 44
-# With no source line to share the space, the translation can be larger.
-ASS_TRANSLATION_ONLY_GLYPH_SIZE = 52
+# With no source line to share the space, the translation can be larger: about
+# 6% of the frame height, so it stays readable across the room on a TV.
+ASS_TRANSLATION_ONLY_GLYPH_SIZE = 68
 # Line height / em, i.e. (usWinAscent + usWinDescent) / unitsPerEm.
 ASS_FONT_LINE_HEIGHTS = {
     "Noto Sans CJK JP": 1.448,
     "Noto Sans CJK SC": 1.448,
-    "Hiragino Sans": 1.28,
-    "Hiragino Sans GB": 1.162,
+    "Hiragino Sans W3": 1.28,
+    "Hiragino Sans GB W3": 1.162,
     "PingFang SC": 1.4,
     "Microsoft YaHei": 1.32,
 }
@@ -438,6 +439,14 @@ ASS_TRANSLATION_FONT_CANDIDATES = (
     "SimHei",
 )
 
+# On macOS, libass cannot find the Hiragino fonts by family name. It then picks
+# a substitute per missing character, mixing Japanese and Chinese fonts of
+# different sizes within one line. The full name (with weight) does match.
+ASS_FONT_FULL_NAMES = {
+    "Hiragino Sans": "Hiragino Sans W3",
+    "Hiragino Sans GB": "Hiragino Sans GB W3",
+}
+
 
 @functools.lru_cache(maxsize=8)
 def _resolve_font(candidates, fallback):
@@ -465,13 +474,15 @@ def _resolve_font(candidates, fallback):
 
 
 def ass_source_font():
-    return _resolve_font(ASS_SOURCE_FONT_CANDIDATES, "Hiragino Sans")
+    font = _resolve_font(ASS_SOURCE_FONT_CANDIDATES, "Hiragino Sans")
+    return ASS_FONT_FULL_NAMES.get(font, font)
 
 
 def ass_translation_font():
     # macOS usually has no fc-match, and YaHei is not installed there.
     fallback = "Hiragino Sans GB" if sys.platform == "darwin" else "Microsoft YaHei"
-    return _resolve_font(ASS_TRANSLATION_FONT_CANDIDATES, fallback)
+    font = _resolve_font(ASS_TRANSLATION_FONT_CANDIDATES, fallback)
+    return ASS_FONT_FULL_NAMES.get(font, font)
 
 
 def _ass_font_size(font, glyph_size):
