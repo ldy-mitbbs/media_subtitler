@@ -148,7 +148,10 @@ def _default_compute_type() -> str:
     return "int8" if IS_APPLE_SILICON else "auto"
 
 
-def _default_chunk_size() -> int:
+def _default_chunk_size(backend: str) -> int:
+    if backend == "deepseek":
+        # Long context: more of the scene per request reads more naturally.
+        return 60
     return 16 if IS_APPLE_SILICON else 20
 
 
@@ -243,7 +246,7 @@ class Config:
         "TRANSLATION_MODEL",
         _default_translation_model(TRANSLATION_BACKEND),
     )
-    TRANSLATION_CHUNK_SIZE = _get_setting_int(SETTINGS, "TRANSLATION_CHUNK_SIZE", _default_chunk_size())
+    TRANSLATION_CHUNK_SIZE = _get_setting_int(SETTINGS, "TRANSLATION_CHUNK_SIZE", _default_chunk_size(TRANSLATION_BACKEND))
     TRANSLATION_TIMEOUT = _get_setting_int(SETTINGS, "TRANSLATION_TIMEOUT", 120)
 
     # --- Languages ---

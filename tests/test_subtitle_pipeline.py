@@ -10,7 +10,10 @@ from app.models.subtitle_pipeline import (
     FatalTranslationError,
     SubtitlePipeline,
     _collapse_degenerate_repeats,
+    _text_for_translation,
     _translation_token_budget,
+    merge_simultaneous_segments,
+    read_ass_segments,
 )
 
 
@@ -192,7 +195,7 @@ def test_auth_failure_is_not_retried_as_a_network_error(mocker):
 def test_translate_with_recovery_still_splits_batch_on_item_count_mismatch(mocker):
     pipeline = _pipeline()
 
-    def translate_chunk(texts, source_language, target_language=None, stream_cb=None):
+    def translate_chunk(texts, source_language, target_language=None, stream_cb=None, context=None):
         if len(texts) > 1:
             return []
         return [{"target": f"zh:{texts[0]}"}]
@@ -328,7 +331,7 @@ def test_fallback_keeps_source_text_when_a_single_line_wont_parse(mocker):
     """One pathological line must not throw away the rest of the run."""
     pipeline = _pipeline()
 
-    def translate_single(text, source_language, target_language=None, stream_cb=None):
+    def translate_single(text, source_language, target_language=None, stream_cb=None, context=None):
         if text == "bad":
             raise ValueError("Model did not return valid JSON")
         return {"target": f"zh:{text}"}
@@ -516,7 +519,7 @@ def test_process_reuses_translation_session_and_always_closes_it(tmp_path, mocke
     else:
         result = pipeline.process(media, skip_transcription=True)
         assert result["stage"] == "completed"
-        assert post.call_count == 2
+        assert post.call_count == 3  # glossary + one request per caption
     fresh_post.assert_not_called()
     session_factory.assert_called_once_with()
     close.assert_called_once_with()
@@ -1721,3 +1724,156 @@ def test_qwen_missing_alignment_is_not_silently_estimated(mocker, tmp_path):
     factory.from_pretrained.return_value.transcribe.return_value = [SimpleNamespace(text="こんにちは", time_stamps=None)]
     with pytest.raises(RuntimeError, match="valid forced-alignment"):
         pipeline._transcribe_with_qwen3_asr(tmp_path / "clip.wav")
+
+
+POSITIONED_ASS = """[Script Info]
+PlayResX: 1920
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour
+Style: Default,MS UI Gothic,90,&H00FFFFFF
+Style: Rubi,MS UI Gothic,50,&H00FFFFFF
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:23:18.70,0:23:21.70,Rubi,,0000,0000,0000,,{\\pos(900,898)}けん\\N
+Dialogue: 0,0:23:18.70,0:23:21.70,Default,,0000,0000,0000,,{\\pos(540,1018)}あの山本 健さんです》\\N
+Dialogue: 0,0:23:18.70,0:23:21.70,Default,,0000,0000,0000,,{\\pos(540,838)}チームの監督だった\\N
+Dialogue: 0,0:23:21.70,0:23:23.70,Default,,0000,0000,0000,,{\\pos(820,1018)}うん, そう\\N
+Dialogue: 0,0:23:24.00,0:23:25.00,Rubi,,0000,0000,0000,,ねえ\\N
+"""
+
+
+def test_read_ass_segments_drops_furigana_and_merges_rows(tmp_path):
+    path = tmp_path / "source.ass"
+    path.write_text(POSITIONED_ASS, encoding="utf-8")
+
+    segments = merge_simultaneous_segments(read_ass_segments(path))
+
+    assert [s["text"] for s in segments] == [
+        "チームの監督だった\nあの山本 健さんです》",
+        "うん, そう",
+        "ねえ",  # small text on its own is dialogue, not a reading aid
+    ]
+    assert segments[0]["start"] == pytest.approx(1398.7)
+    assert segments[0]["end"] == pytest.approx(1401.7)
+
+
+def test_text_for_translation_drops_broadcast_marks():
+    assert _text_for_translation("《ほら\n夢中になってたころ・") == "ほら 夢中になってたころ"
+    assert _text_for_translation("ジョン・スミス") == "ジョン・スミス"
+    assert _text_for_translation("・") == "・"
+
+
+@pytest.mark.parametrize("text,expected", [
+    # The opening mark was in an earlier caption.
+    ("チームの監督だった\n山本さんです》", "チームの監督だった 山本さんです"),
+    ("今日は\n店じまいだ", "今日は 店じまいだ"),
+    # Possibly two speakers: the break stays.
+    ("何だ？\n働かせてください", "何だ？\n働かせてください"),
+    ("それで\n(客)800円？", "それで\n(客)800円？"),
+    ("《行くよ》\n《待って》", "行くよ\n待って"),
+])
+def test_text_for_translation_only_joins_wrapped_sentences(text, expected):
+    assert _text_for_translation(text) == expected
+
+
+def test_translation_requests_carry_neighbouring_captions(mocker):
+    pipeline = _pipeline(TRANSLATION_CHUNK_SIZE=2)
+    requests_sent = []
+
+    def fake_chat(messages, **kwargs):  # noqa: ARG001
+        content = messages[1]["content"]
+        request = json.loads(content[content.index("{"):])
+        requests_sent.append(request)
+        return json.dumps(
+            {"items": [{"id": i["id"], "target": f"zh:{i['text']}"} for i in request["items"]]}
+        )
+
+    mocker.patch.object(pipeline, "_chat_completion", side_effect=fake_chat)
+    segments = [{"start": n, "end": n + 1, "text": text} for n, text in enumerate("abcd")]
+
+    result = pipeline._translate_segments(segments, "ja")
+
+    assert [s["target_text"] for s in result] == ["zh:a", "zh:b", "zh:c", "zh:d"]
+    assert requests_sent[0]["before"] == []
+    assert requests_sent[0]["after"] == ["c", "d"]
+    assert requests_sent[1]["before"] == [
+        {"source": "a", "target": "zh:a"}, {"source": "b", "target": "zh:b"},
+    ]
+    assert requests_sent[1]["after"] == []
+
+
+def test_translate_chunk_rejects_misnumbered_items(mocker):
+    pipeline = _pipeline()
+    mocker.patch.object(
+        pipeline, "_chat_completion",
+        return_value=json.dumps({"items": [{"id": 1, "target": "x"}, {"id": 3, "target": "y"}]}),
+    )
+    with pytest.raises(ValueError, match="ids"):
+        pipeline._translate_chunk(["a", "b"], source_language="ja")
+
+
+@pytest.mark.parametrize("glossary_reply", [
+    json.dumps({"glossary": [{"source": "監督", "target": "教练", "note": "山本"}, {"source": "x"}]}),
+    "not json",
+])
+def test_cloud_translation_shares_a_glossary_between_batches(mocker, glossary_reply):
+    pipeline = _pipeline(
+        TRANSLATION_BACKEND="deepseek", DEEPSEEK_API_KEY="test-key", TRANSLATION_CHUNK_SIZE=1,
+    )
+    seen = []
+
+    def fake_chat(messages, **kwargs):  # noqa: ARG001
+        content = messages[1]["content"]
+        if "glossaries" in messages[0]["content"]:
+            assert content == "監督！\nはい"
+            return glossary_reply
+        request = json.loads(content[content.index("{"):])
+        seen.append(request.get("glossary"))
+        return json.dumps({"items": [{"id": 1, "target": "ok"}]})
+
+    mocker.patch.object(pipeline, "_chat_completion", side_effect=fake_chat)
+    segments = [{"start": 0, "end": 1, "text": "監督！"}, {"start": 1, "end": 2, "text": "はい"}]
+
+    result = pipeline._translate_segments(segments, "ja")
+
+    assert [s["target_text"] for s in result] == ["ok", "ok"]
+    expected = (
+        [{"source": "監督", "target": "教练", "note": "山本"}]
+        if glossary_reply != "not json" else None
+    )
+    assert seen == [expected, expected]
+
+
+def test_translate_with_recovery_retries_blank_translations(mocker):
+    pipeline = _pipeline()
+    calls = []
+
+    def fake_chat(messages, **kwargs):  # noqa: ARG001
+        content = messages[1]["content"]
+        request = json.loads(content[content.index("{"):])
+        if "text" in request:
+            return json.dumps({"target": f"zh:{request['text']}"})
+        calls.append([i["text"] for i in request["items"]])
+        if len(calls) == 1:
+            return json.dumps({"items": [{"id": i["id"]} for i in request["items"]]})
+        return json.dumps({"items": [
+            {"id": i["id"], "target": "" if i["text"] == "b" else f"zh:{i['text']}"}
+            for i in request["items"]
+        ]})
+
+    mocker.patch.object(pipeline, "_chat_completion", side_effect=fake_chat)
+
+    result = pipeline._translate_with_recovery(["a", "b", "c", "d"], source_language="ja")
+
+    assert [r["target"] for r in result] == ["zh:a", "zh:b", "zh:c", "zh:d"]
+    assert calls == [["a", "b", "c", "d"], ["a", "b"], ["c", "d"]]
+
+
+def test_translate_chunk_accepts_text_key_unless_it_echoes_the_source(mocker):
+    pipeline = _pipeline()
+    mocker.patch.object(pipeline, "_chat_completion", return_value=json.dumps(
+        {"items": [{"id": 1, "text": "你好"}, {"id": 2, "text": "はい"}]}))
+    result = pipeline._translate_chunk(["こんにちは", "はい"], source_language="ja")
+    assert [r["target"] for r in result] == ["你好", ""]

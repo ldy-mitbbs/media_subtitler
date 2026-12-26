@@ -116,7 +116,7 @@ whisper.cpp 在 macOS / 日语 locale 下可能输出非 UTF-8 的 JSON。`_load
 
 调用 `_translate_segments()`，将识别出的文本分批送入 LLM：
 
-1. 将 `segments` 按 `TRANSLATION_CHUNK_SIZE`（默认 20）分块
+1. 将 `segments` 按 `TRANSLATION_CHUNK_SIZE`（默认 20，DeepSeek 为 60）分块
 2. 对每个 chunk 调用 `_translate_with_recovery()`
 3. 结果写入 `.bilingual.srt`，格式为 `原文\n译文`
 
@@ -147,17 +147,20 @@ whisper.cpp 在 macOS / 日语 locale 下可能输出非 UTF-8 的 JSON。`_load
 Chunk 翻译的 prompt 结构：
 
 ```
-System: 你是一个专业字幕翻译。源语言: <source>。目标语言: <target>。输出必须是合法 JSON。
+System: 影视字幕译者的角色、理解原文的要求、译文风格与断句规则（_translation_guidelines()），
+        目标语言为简体中文时再附加中文风格要求，最后规定 JSON 格式。
 
-User: 
-  你正在将 <source> 媒体对白翻译成 <target>。
-  返回严格 JSON: {"items": [{"target": "..."}]}
-  每条对应一句输入字幕，保持顺序。
-  要求：自然、有情感、符合口语习惯；保留专有名词；不加注释、说话人标签或引号。
-
-  Input JSON:
-  {"items": ["原文1", "原文2", ...]}
+User:
+  翻译 items 中的 N 条字幕，返回相同 id，不要返回 before / after。
+  {"before": [{"source": "...", "target": "..."}],   # 前 12 条及其译文，仅供参考
+   "after": ["..."],                                  # 后 6 条原文，仅供参考
+   "items": [{"id": 1, "text": "..."}]}
 ```
+
+云端模型分批翻译前会先通读全片原文，生成人名、称呼和术语对照表（_build_glossary()），
+作为 glossary 附在每批请求里；生成失败时跳过，不影响翻译。
+
+同一时刻显示的多行字幕会先合并成一条再翻译（双语模式除外），内嵌 ASS 字幕里的注音假名（ruby）不会送去翻译。
 
 System prompt 和 User prompt 分离的设计，是为了让 LLM 更好地理解角色定位。
 

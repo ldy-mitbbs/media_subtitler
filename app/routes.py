@@ -684,13 +684,13 @@ def _adaptive_chunk_size(backend, model):
     model_lc = (model or "").lower()
     # DeepSeek V4/V4.1 family handles large chunks reliably regardless of backend.
     if "deepseek-v4" in model_lc or "deepseek-flash" in model_lc:
-        return 20
+        return 60
     if backend in ("ollama", "lmstudio"):
         return 8
     if backend == "deepseek":
         # DeepSeek Flash is very cheap and has 1M context; can handle
         # large chunks reliably in non-thinking mode.
-        return 20
+        return 60
     if backend != "openrouter" or not model:
         return 10
     if ":free" in (model or "").lower():

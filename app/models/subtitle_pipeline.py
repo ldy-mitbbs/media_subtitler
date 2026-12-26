@@ -7,6 +7,7 @@ Prompts are tuned for natural spoken dialogue rather than generic copy.
 from concurrent.futures import ThreadPoolExecutor
 import functools
 import html
+import itertools
 import json
 import logging
 import os
@@ -331,6 +332,39 @@ def _collapse_degenerate_repeats(segments):
         if collapsed != text:
             segment["text"] = collapsed
     return segments
+
+
+# Neighbouring captions sent with each request for reference only.
+TRANSLATION_CONTEXT_BEFORE = 12
+TRANSLATION_CONTEXT_AFTER = 6
+# Source characters read when building the glossary (a long film is ~20k).
+GLOSSARY_SOURCE_LIMIT = 60000
+
+
+def _translation_guidelines(source_name, target_name, target_lang):
+    """Shared instructions for batch and single-caption translation."""
+    guidelines = f"""You are an experienced film and television subtitle translator. Translate {source_name} captions into {target_name} that sounds as if it had been written by a native speaker for the screen.
+
+Understanding:
+- Read everything first, including the context in `before` (already translated) and `after`. Work out who is speaking to whom, what omitted subjects refer to, and where each sentence starts and ends.
+- A caption is everything on screen at one moment. Line breaks inside it are only the original screen layout, so rebuild the sentence instead of translating row by row.
+- A short kana-only row that merely spells the reading of a name or word in the same caption is furigana. Leave it out.
+
+Writing:
+- Translate the meaning, not the words. Use the word order, idioms and sentence rhythm of everyday spoken {target_name}, and match each speaker's personality, emotion and politeness.
+- When one sentence runs over several captions, plan the whole sentence first, then divide it so that each caption is a natural phrase and they read smoothly one after another. Keep each part close to its original timing. Never drop, merge or repeat a caption.
+- Follow `glossary` when present. An entry only covers the people and situations in its note: when the scene shows the word means someone or something else, translate it for that scene. Without an entry, keep names, forms of address and terms consistent with `before`.
+- Be concise. Put different speakers in the same caption on separate lines. Otherwise ignore the source line breaks: use one line whenever the caption fits, and only when it is too long break it into two balanced lines (separated by \\n) at a natural pause. Never leave a single word, a connective or a speaker name alone on a line.
+- Keep speaker names and sound descriptions in parentheses when the source has them, but never add any. Add no explanations or notes."""
+    if target_lang in ("zh", "zh-cn", "zh-hans"):
+        guidelines += """
+
+Chinese style:
+- Write idiomatic Simplified Chinese as in professionally released subtitles. Avoid translationese: do not mirror source word order, overuse 的, 被, 着 or 进行, or keep pronouns that Chinese would omit.
+- Use simplified forms for kanji names. Use full-width Chinese punctuation, with no 。 or ， at the end of a line. Keep ？ ！ and …… where the tone needs them.
+- Use full-width parentheses （） too.
+- A caption of up to 18 characters from one speaker is always a single line, for example 不过我很好，请放心 and not 不过\\n我很好，请放心."""
+    return guidelines
 
 
 def _translation_token_budget(texts):
@@ -810,6 +844,121 @@ def read_srt(input_path):
     return segments
 
 
+_KANA_ONLY_RE = re.compile(r"[\u3040-\u30ff\s]+")
+
+
+def read_ass_segments(input_path):
+    """Read dialogue from an ASS track, leaving out furigana and drawings.
+
+    Converting to SRT discards font sizes, after which a small reading aid
+    such as "けん" above 健 is indistinguishable from a line of dialogue.
+    """
+    section, style_format, event_format = "", [], []
+    style_sizes, events = {}, []
+    for line in Path(input_path).read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line.lower()
+        key, _, value = line.partition(":")
+        if key == "Format":
+            fields = [f.strip().lower() for f in value.split(",")]
+            if section == "[events]":
+                event_format = fields
+            else:
+                style_format = fields
+        elif key == "Style" and style_format:
+            style = dict(zip(style_format, value.strip().split(",")))
+            try:
+                style_sizes[style.get("name")] = float(style.get("fontsize", 0))
+            except ValueError:
+                pass
+        elif key == "Dialogue" and event_format:
+            event = dict(zip(event_format, value.strip().split(",", len(event_format) - 1)))
+            raw = event.get("text", "")
+            if re.search(r"\\p[1-9]", raw):
+                continue
+            text = clean_extracted_subtitle_text(
+                re.sub(r"\\[Nn]", "\n", re.sub(r"\{[^}]*\}", "", raw)).replace(r"\h", " "))
+            if not text:
+                continue
+            override = re.match(r"(?:\{[^}]*\})*?\{[^}]*\\fs(\d+(?:\.\d+)?)", raw)
+            position = re.search(r"\\pos\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)", raw)
+            times = []
+            for field in ("start", "end"):
+                hours, minutes, seconds = event[field].strip().split(":")
+                times.append(int(hours) * 3600 + int(minutes) * 60 + float(seconds))
+            events.append({
+                "start": times[0], "end": times[1], "text": text,
+                "size": float(override.group(1)) if override
+                else style_sizes.get(event.get("style", "").strip(), 0),
+                "pos": (float(position.group(2)), float(position.group(1))) if position else None,
+            })
+
+    events.sort(key=lambda e: e["start"])
+    segments = []
+    for _, group in itertools.groupby(events, key=lambda e: (e["start"], e["end"])):
+        group = list(group)
+        largest = max(e["size"] for e in group)
+        group = [e for e in group
+                 if e["size"] > largest * 0.65 or not _KANA_ONLY_RE.fullmatch(e["text"])]
+        if all(e["pos"] for e in group):
+            group.sort(key=lambda e: e["pos"])
+        segments.extend({k: e[k] for k in ("start", "end", "text")} for e in group)
+    return segments
+
+
+def merge_simultaneous_segments(segments):
+    """Join rows that are on screen together, so a sentence is translated whole."""
+    merged = []
+    for segment in segments:
+        previous = merged[-1] if merged else None
+        if (previous and abs(previous["start"] - segment["start"]) < 0.02
+                and abs(previous["end"] - segment["end"]) < 0.02):
+            previous["text"] += "\n" + segment["text"]
+        else:
+            merged.append({k: segment[k] for k in ("start", "end", "text")})
+    return merged
+
+
+_UNFINISHED_ROW_RE = re.compile(r"(?:[はがをにへのもとでて]|から|まで|ので|たり|けど)$")
+
+
+def _join_wrapped_rows(text):
+    """Undo row breaks that fall inside one speaker's sentence.
+
+    Models copy a break they are shown, so only leave the ones that may
+    separate sentences or speakers. A break is a wrap when it falls inside an
+    unclosed 《》 or ⸨⸩, or when the row stops on a Japanese particle.
+    """
+    rows = text.split("\n")
+    joined = rows[0]
+    for index, row in enumerate(rows[1:], start=1):
+        opened = re.findall(r"[《》⸨⸩]", joined)
+        closing = re.search(r"[《》⸨⸩]", "\n".join(rows[index:]))
+        inside = (opened and opened[-1] in "《⸨") or (
+            not opened and closing and closing.group() in "》⸩")
+        wrapped = inside or _UNFINISHED_ROW_RE.search(joined.rstrip())
+        new_speaker = re.match(r"\s*・?[（(《⸨]", row)
+        joined += (" " if wrapped and not new_speaker else "\n") + row
+    return joined
+
+
+def _text_for_translation(text):
+    """Drop caption marks that only make sense on a Japanese broadcast.
+
+    《》 and ⸨⸩ mark off-screen or inner speech and ＜＞ narration, often opening
+    in one caption and closing in another; a trailing ・ or arrow means the
+    sentence continues. Copied into a translation they are stray punctuation.
+    """
+    lines = []
+    for line in _join_wrapped_rows(text).splitlines():
+        line = re.sub(r"[《》⸨⸩｟｠⟪⟫＜＞<>]", "", line)
+        line = re.sub(r"[・･→➡￫]+\s*$", "", line).strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines) or text
+
+
 def clean_extracted_subtitle_segments(segments):
     cleaned = []
 
@@ -1169,6 +1318,10 @@ class SubtitlePipeline:
         target_name = LANGUAGE_NAMES.get(target_lang, target_lang)
         if progress_cb:
             progress_cb(60, f"Translating subtitles to {target_name}")
+
+        if not self.ass_include_source:
+            # Only the row-by-row bilingual layout needs separate rows.
+            segments = merge_simultaneous_segments(segments)
 
         # Keep one HTTPS connection alive across batches and recovery requests.
         # requests.post() alone creates and discards a session on every call.
@@ -1976,7 +2129,9 @@ class SubtitlePipeline:
                 media_path, subtitle_stream, output_srt, progress_cb, language_hint
             )
         output_srt = Path(output_srt)
-        temp_srt = output_srt.with_suffix(".embedded.tmp.srt")
+        is_ass = codec_name in ("ass", "ssa")
+        temp_format = "ass" if is_ass else "srt"
+        temp_srt = output_srt.with_suffix(f".embedded.tmp.{temp_format}")
         try:
             if progress_cb:
                 progress_cb(15, "Extracting embedded subtitles")
@@ -2000,7 +2155,7 @@ class SubtitlePipeline:
                 "-map",
                 f"0:{subtitle_stream['index']}",
                 "-c:s",
-                "srt",
+                temp_format,
                 "-progress",
                 "pipe:1",
                 str(temp_srt),
@@ -2017,7 +2172,9 @@ class SubtitlePipeline:
                 msg = (output or "unknown ffmpeg error").strip()
                 raise RuntimeError(f"ffmpeg subtitle extraction failed: {msg[:500]}")
 
-            segments = clean_extracted_subtitle_segments(read_srt(temp_srt))
+            segments = clean_extracted_subtitle_segments(
+                read_ass_segments(temp_srt) if is_ass else read_srt(temp_srt)
+            )
             if not segments:
                 raise EmptyEmbeddedSubtitleError("extracted subtitle track was empty")
 
@@ -3079,11 +3236,27 @@ class SubtitlePipeline:
             f"(chunk size {self.translation_chunk_size})"
         )
 
+        glossary = []
+        if len(chunks) > 1 and self.translation_backend not in ("ollama", "lmstudio"):
+            glossary = self._build_glossary(segments, source_language, target_lang, emit)
+
         for chunk_index, chunk in enumerate(chunks):
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("Translation cancelled by user")
 
-            texts = [s["text"] for s in chunk]
+            texts = [_text_for_translation(s["text"]) for s in chunk]
+            next_start = (chunk_index + 1) * self.translation_chunk_size
+            context = {
+                **({"glossary": glossary} if glossary else {}),
+                "before": [
+                    {"source": _text_for_translation(s["source_text"]), "target": s["target_text"]}
+                    for s in bilingual_segments[-TRANSLATION_CONTEXT_BEFORE:]
+                ],
+                "after": [
+                    _text_for_translation(s["text"])
+                    for s in segments[next_start:next_start + TRANSLATION_CONTEXT_AFTER]
+                ],
+            }
             emit(f"--- chunk {chunk_index + 1}/{len(chunks)} ({len(texts)} lines) ---")
 
             try:
@@ -3093,6 +3266,7 @@ class SubtitlePipeline:
                     target_language=target_lang,
                     stream_cb=None,  # raw token streaming would flood the log
                     error_cb=emit,
+                    context=context,
                 )
             except RateLimitError as exc:
                 emit(f"  \u26a0 aborting translation: {exc}")
@@ -3111,7 +3285,10 @@ class SubtitlePipeline:
             unchanged = 0
             for original, translated in zip(chunk, translations):
                 src = original["text"].strip()
-                target_text = translated.get("target", "").strip() or src
+                target_text = "\n".join(
+                    line.strip() for line in translated.get("target", "").splitlines()
+                    if line.strip()
+                ) or src
                 if target_text == src:
                     unchanged += 1
                 bilingual_segments.append(
@@ -3141,6 +3318,61 @@ class SubtitlePipeline:
                 progress_cb(progress, f"Translating ({completed}/{total})")
 
         return bilingual_segments
+
+    def _build_glossary(self, segments, source_language, target_lang, emit):
+        """Read the whole script once and fix how names and terms are translated.
+
+        Batches only see a few neighbouring captions, so without this the same
+        form of address drifts between translations over a film. Best effort:
+        translation goes ahead without a glossary when the request fails.
+        """
+        source_name = self._describe_source_language(source_language)
+        target_name = LANGUAGE_NAMES.get(target_lang, target_lang)
+        script = "\n".join(
+            _text_for_translation(s["text"]).replace("\n", " / ") for s in segments
+        )[:GLOSSARY_SOURCE_LIMIT]
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    f"You prepare glossaries for subtitle translators working from {source_name} "
+                    f"into {target_name}. Read the whole script and work out the story, the "
+                    "characters and how they relate. List the character names (with nicknames and "
+                    "forms of address), place names, titles and recurring terms whose translation "
+                    "must stay the same throughout, at most 40 entries, most frequent first.\n"
+                    "Judge ambiguous words by the story, not by their most common meaning: a title "
+                    "such as 監督 may be a sports coach, a film director or a site foreman. "
+                    "Check each scene where a title appears, including speaker labels in "
+                    "parentheses and one-off scenes with other people. When "
+                    "one word refers to different people or things, give each its own entry and "
+                    "say in the note who uses it and when. Keep notes under 25 words. Write "
+                    f"targets as they should appear in {target_name} subtitles.\n"
+                    'Output valid JSON only: {"glossary": [{"source": "...", "target": "...", '
+                    '"note": "..."}]}'
+                ),
+            },
+            {"role": "user", "content": script},
+        ]
+        emit("Reading the whole script to fix names and terms")
+        try:
+            parsed = self._extract_json(self._with_translation_network_retry(
+                self._chat_completion, messages,
+                json_mode=self._json_mode_enabled, max_tokens=4096, error_cb=emit,
+            ))
+        except (RateLimitError, FatalTranslationError):
+            raise
+        except (requests.HTTPError, ValueError) as exc:
+            emit(f"  \u26a0 no glossary ({type(exc).__name__}: {exc}); continuing without one")
+            return []
+        entries = parsed.get("glossary") if isinstance(parsed, dict) else None
+        glossary = [
+            {key: str(entry[key]).strip() for key in ("source", "target", "note") if entry.get(key)}
+            for entry in (entries if isinstance(entries, list) else [])
+            if isinstance(entry, dict) and entry.get("source") and entry.get("target")
+        ][:40]
+        for entry in glossary:
+            emit(f"  {entry['source']}  \u2192  {entry['target']}  {entry.get('note', '')}")
+        return glossary
 
     def _with_translation_network_retry(self, translate, *args, error_cb=None, **kwargs):
         """Retry transport failures without fanning out into smaller batches.
@@ -3181,12 +3413,14 @@ class SubtitlePipeline:
                     time.sleep(delay)
 
     def _translate_with_recovery(
-        self, texts, source_language, target_language=None, stream_cb=None, error_cb=None
+        self, texts, source_language, target_language=None, stream_cb=None, error_cb=None,
+        context=None,
     ):
         if not texts:
             return []
 
         target_lang = target_language or self.target_language
+        context = context or {"before": [], "after": []}
         try:
             translations = self._with_translation_network_retry(
                 self._translate_chunk,
@@ -3195,8 +3429,22 @@ class SubtitlePipeline:
                 target_language=target_lang,
                 stream_cb=stream_cb,
                 error_cb=error_cb,
+                context=context,
             )
             if len(translations) == len(texts):
+                blank = [
+                    i for i, (text, item) in enumerate(zip(texts, translations))
+                    if not item.get("target", "").strip() and re.search(r"\w", text)
+                ]
+                if len(texts) > 1 and len(blank) > len(texts) // 2:
+                    # Accepting this would leave a whole scene untranslated.
+                    raise ValueError(f"{len(blank)}/{len(texts)} items had no translation")
+                for i in blank:
+                    translations[i] = self._fallback_translations(
+                        [texts[i]], source_language=source_language,
+                        target_language=target_lang, stream_cb=stream_cb,
+                        error_cb=error_cb, context=context,
+                    )[0]
                 return translations
             if error_cb:
                 error_cb(
@@ -3234,6 +3482,7 @@ class SubtitlePipeline:
                     target_language=target_lang,
                     stream_cb=stream_cb,
                     error_cb=error_cb,
+                    context=context,
                 )
             if _is_fatal_http_error(status, body):
                 raise FatalTranslationError(
@@ -3252,6 +3501,7 @@ class SubtitlePipeline:
                 target_language=target_lang,
                 stream_cb=stream_cb,
                 error_cb=error_cb,
+                context=context,
             )
 
         midpoint = max(1, len(texts) // 2)
@@ -3261,6 +3511,10 @@ class SubtitlePipeline:
             target_language=target_lang,
             stream_cb=stream_cb,
             error_cb=error_cb,
+            context={
+                **context,
+                "after": (texts[midpoint:] + context["after"])[:TRANSLATION_CONTEXT_AFTER],
+            },
         )
         right = self._translate_with_recovery(
             texts[midpoint:],
@@ -3268,6 +3522,13 @@ class SubtitlePipeline:
             target_language=target_lang,
             stream_cb=stream_cb,
             error_cb=error_cb,
+            context={
+                **context,
+                "before": (context["before"] + [
+                    {"source": text, "target": item.get("target", "")}
+                    for text, item in zip(texts, left)
+                ])[-TRANSLATION_CONTEXT_BEFORE:],
+            },
         )
         return left + right
 
@@ -3279,34 +3540,34 @@ class SubtitlePipeline:
             return normalized
         return "the source language"
 
-    def _translate_chunk(self, texts, source_language, target_language=None, stream_cb=None):
+    def _translate_chunk(
+        self, texts, source_language, target_language=None, stream_cb=None, context=None
+    ):
         source_name = self._describe_source_language(source_language)
         target_lang = (target_language or self.target_language).strip().lower()
         target_name = LANGUAGE_NAMES.get(target_lang, target_lang)
 
-        prompt = (
-            f"You are translating subtitles from {source_name} spoken dialogue into {target_name}. "
-            "Return strict JSON only with this shape: "
-            "{\"items\": [{\"target\": \"...\"}]}. "
-            f"Return exactly {len(texts)} {'item' if len(texts) == 1 else 'items'}, one for each input subtitle line, in order. "
-            "Keep every line separate, including repeats and sentence fragments. "
-            "Translate the meaning naturally for spoken subtitles: keep emotion, tone, and "
-            "pacing; avoid literal word-for-word renderings. Use polite or casual register to "
-            "match the speaker. Keep proper nouns intact. Do not add explanations, notes, "
-            "stage directions, speaker labels, or quotation marks."
-        )
+        request = {
+            **(context or {}),
+            "items": [{"id": n, "text": text} for n, text in enumerate(texts, start=1)],
+        }
         messages = [
             {
                 "role": "system",
                 "content": (
-                    f"You are a professional subtitle translator. "
-                    f"Source language: {source_name}. Target language: {target_name}. "
-                    "Output must be valid JSON only."
+                    f"{_translation_guidelines(source_name, target_name, target_lang)}\n\n"
+                    "Output valid JSON only, in this shape: "
+                    '{"items": [{"id": 1, "target": "..."}]}'
                 ),
             },
             {
                 "role": "user",
-                "content": f"{prompt}\n\nInput JSON:\n{json.dumps({'items': texts}, ensure_ascii=False)}",
+                "content": (
+                    f"Translate the {len(texts)} captions in `items`. Return exactly "
+                    f"{len(texts)} items with the same ids, in order. Do not return the "
+                    f"captions in `before` or `after`.\n\n"
+                    f"{json.dumps(request, ensure_ascii=False)}"
+                ),
             },
         ]
 
@@ -3319,14 +3580,22 @@ class SubtitlePipeline:
         parsed = self._extract_json(content)
 
         items = parsed.get("items", []) if isinstance(parsed, dict) else []
+        ids = [item.get("id") for item in items if isinstance(item, dict)]
+        if len(items) == len(texts) and any(i is not None for i in ids):
+            # The right number of items can still hide a skipped caption.
+            if [str(i) for i in ids] != [str(n) for n in range(1, len(texts) + 1)]:
+                raise ValueError("translation item ids do not match the request")
         normalized = []
-        for item in items:
+        for index, item in enumerate(items):
             if isinstance(item, dict):
-                # Accept several shapes: {target}, {<lang_code>}, {translation}.
+                # Accept several shapes: {target}, {<lang_code>}, {translation},
+                # or {text} (the request's own key) unless it echoes the source.
+                echoed = index < len(texts) and item.get("text") == texts[index]
                 target = (
                     item.get("target")
                     or item.get(target_lang)
                     or item.get("translation")
+                    or ("" if echoed else item.get("text"))
                     or ""
                 )
                 normalized.append({"target": str(target).strip()})
@@ -3335,7 +3604,8 @@ class SubtitlePipeline:
         return normalized
 
     def _fallback_translations(
-        self, texts, source_language, target_language=None, stream_cb=None, error_cb=None
+        self, texts, source_language, target_language=None, stream_cb=None, error_cb=None,
+        context=None,
     ):
         """Translate one line at a time -- the last resort after halving.
 
@@ -3357,6 +3627,7 @@ class SubtitlePipeline:
                         target_language=target_lang,
                         stream_cb=stream_cb,
                         error_cb=error_cb,
+                        context=context,
                     )
                 )
             except (RateLimitError, FatalTranslationError):
@@ -3390,7 +3661,9 @@ class SubtitlePipeline:
                 results.append({"target": ""})
         return results
 
-    def _translate_single(self, text, source_language, target_language=None, stream_cb=None):
+    def _translate_single(
+        self, text, source_language, target_language=None, stream_cb=None, context=None
+    ):
         source_name = self._describe_source_language(source_language)
         target_lang = (target_language or self.target_language).strip().lower()
         target_name = LANGUAGE_NAMES.get(target_lang, target_lang)
@@ -3398,12 +3671,15 @@ class SubtitlePipeline:
             {
                 "role": "system",
                 "content": (
-                    f"Translate this {source_name} subtitle into {target_name}. "
-                    "Keep wording natural and concise for spoken subtitles. "
+                    f"{_translation_guidelines(source_name, target_name, target_lang)}\n\n"
+                    "Translate only the caption in `text`. "
                     "Return JSON only: {\"target\":\"...\"}."
                 ),
             },
-            {"role": "user", "content": text},
+            {
+                "role": "user",
+                "content": json.dumps({**(context or {}), "text": text}, ensure_ascii=False),
+            },
         ]
 
         content = self._chat_completion(

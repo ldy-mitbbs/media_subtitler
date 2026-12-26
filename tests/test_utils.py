@@ -641,10 +641,10 @@ class TestAdaptiveChunkSize:
         assert _adaptive_chunk_size("lmstudio", "qwen2.5-14b-instruct") == 8
 
     def test_deepseek_v4(self):
-        assert _adaptive_chunk_size("deepseek", "deepseek-flash") == 20
-        assert _adaptive_chunk_size("openrouter", "deepseek/deepseek-flash") == 20
+        assert _adaptive_chunk_size("deepseek", "deepseek-flash") == 60
+        assert _adaptive_chunk_size("openrouter", "deepseek/deepseek-flash") == 60
         # legacy alias still routes to the same model
-        assert _adaptive_chunk_size("deepseek", "deepseek-v4-flash") == 20
+        assert _adaptive_chunk_size("deepseek", "deepseek-v4-flash") == 60
 
     def test_openrouter_free(self):
         assert _adaptive_chunk_size("openrouter", "meta-llama/llama-3.1-8b:free") == 5

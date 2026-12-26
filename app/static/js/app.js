@@ -501,9 +501,9 @@
     const model = activeTranslationModel();
     const modelLc = (model || '').toLowerCase();
     // DeepSeek V4/V4.1 family handles large chunks reliably regardless of backend.
-    if (modelLc.includes('deepseek-v4') || modelLc.includes('deepseek-flash')) return 20;
+    if (modelLc.includes('deepseek-v4') || modelLc.includes('deepseek-flash')) return 60;
     if (backend === 'ollama' || backend === 'lmstudio') return 8;
-    if (backend === 'deepseek') return 20;
+    if (backend === 'deepseek') return 60;
     if (backend !== 'openrouter' || !model) return 10;
     if (model.toLowerCase().includes(':free')) return 5;
     if (!cachedPricing) return null; // not yet loaded
