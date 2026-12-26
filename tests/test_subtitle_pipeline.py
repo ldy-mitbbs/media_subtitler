@@ -1778,16 +1778,20 @@ def test_text_for_translation_only_joins_wrapped_sentences(text, expected):
     assert _text_for_translation(text) == expected
 
 
+def _request_payload(content):
+    return json.JSONDecoder().raw_decode(content[content.index("{"):])[0]
+
+
 def test_translation_requests_carry_neighbouring_captions(mocker):
     pipeline = _pipeline(TRANSLATION_CHUNK_SIZE=2)
     requests_sent = []
 
     def fake_chat(messages, **kwargs):  # noqa: ARG001
         content = messages[1]["content"]
-        request = json.loads(content[content.index("{"):])
+        request = _request_payload(content)
         requests_sent.append(request)
         return json.dumps(
-            {"items": [{"id": i["id"], "target": f"zh:{i['text']}"} for i in request["items"]]}
+            {"items": [{"id": i["id"], "target": f"zh:{i['source']}"} for i in request["items"]]}
         )
 
     mocker.patch.object(pipeline, "_chat_completion", side_effect=fake_chat)
@@ -1829,7 +1833,7 @@ def test_cloud_translation_shares_a_glossary_between_batches(mocker, glossary_re
         if "glossaries" in messages[0]["content"]:
             assert content == "監督！\nはい"
             return glossary_reply
-        request = json.loads(content[content.index("{"):])
+        request = _request_payload(content)
         seen.append(request.get("glossary"))
         return json.dumps({"items": [{"id": 1, "target": "ok"}]})
 
@@ -1852,14 +1856,14 @@ def test_translate_with_recovery_retries_blank_translations(mocker):
 
     def fake_chat(messages, **kwargs):  # noqa: ARG001
         content = messages[1]["content"]
-        request = json.loads(content[content.index("{"):])
+        request = _request_payload(content)
         if "text" in request:
             return json.dumps({"target": f"zh:{request['text']}"})
-        calls.append([i["text"] for i in request["items"]])
+        calls.append([i["source"] for i in request["items"]])
         if len(calls) == 1:
             return json.dumps({"items": [{"id": i["id"]} for i in request["items"]]})
         return json.dumps({"items": [
-            {"id": i["id"], "target": "" if i["text"] == "b" else f"zh:{i['text']}"}
+            {"id": i["id"], "target": "" if i["source"] == "b" else f"zh:{i['source']}"}
             for i in request["items"]
         ]})
 
@@ -1871,9 +1875,9 @@ def test_translate_with_recovery_retries_blank_translations(mocker):
     assert calls == [["a", "b", "c", "d"], ["a", "b"], ["c", "d"]]
 
 
-def test_translate_chunk_accepts_text_key_unless_it_echoes_the_source(mocker):
+def test_translate_chunk_accepts_source_key_unless_it_echoes_the_source(mocker):
     pipeline = _pipeline()
     mocker.patch.object(pipeline, "_chat_completion", return_value=json.dumps(
-        {"items": [{"id": 1, "text": "你好"}, {"id": 2, "text": "はい"}]}))
+        {"items": [{"id": 1, "source": "你好"}, {"id": 2, "source": "はい"}]}))
     result = pipeline._translate_chunk(["こんにちは", "はい"], source_language="ja")
     assert [r["target"] for r in result] == ["你好", ""]

@@ -154,7 +154,7 @@ User:
   翻译 items 中的 N 条字幕，返回相同 id，不要返回 before / after。
   {"before": [{"source": "...", "target": "..."}],   # 前 12 条及其译文，仅供参考
    "after": ["..."],                                  # 后 6 条原文，仅供参考
-   "items": [{"id": 1, "text": "..."}]}
+   "items": [{"id": 1, "source": "..."}]}
 ```
 
 云端模型分批翻译前会先通读全片原文，生成人名、称呼和术语对照表（_build_glossary()），

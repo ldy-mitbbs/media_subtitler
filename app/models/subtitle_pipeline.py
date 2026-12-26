@@ -3549,7 +3549,7 @@ class SubtitlePipeline:
 
         request = {
             **(context or {}),
-            "items": [{"id": n, "text": text} for n, text in enumerate(texts, start=1)],
+            "items": [{"id": n, "source": text} for n, text in enumerate(texts, start=1)],
         }
         messages = [
             {
@@ -3566,7 +3566,10 @@ class SubtitlePipeline:
                     f"Translate the {len(texts)} captions in `items`. Return exactly "
                     f"{len(texts)} items with the same ids, in order. Do not return the "
                     f"captions in `before` or `after`.\n\n"
-                    f"{json.dumps(request, ensure_ascii=False)}"
+                    f"{json.dumps(request, ensure_ascii=False)}\n\n"
+                    # Small models lose track of a format given only up front.
+                    f"Answer with the {target_name} translation in `target`: "
+                    '{"items": [{"id": 1, "target": "..."}]}'
                 ),
             },
         ]
@@ -3589,13 +3592,13 @@ class SubtitlePipeline:
         for index, item in enumerate(items):
             if isinstance(item, dict):
                 # Accept several shapes: {target}, {<lang_code>}, {translation},
-                # or {text} (the request's own key) unless it echoes the source.
-                echoed = index < len(texts) and item.get("text") == texts[index]
+                # or the request's own {source} unless it echoes the source.
+                echoed = index < len(texts) and item.get("source") == texts[index]
                 target = (
                     item.get("target")
                     or item.get(target_lang)
                     or item.get("translation")
-                    or ("" if echoed else item.get("text"))
+                    or ("" if echoed else item.get("source"))
                     or ""
                 )
                 normalized.append({"target": str(target).strip()})
