@@ -66,6 +66,7 @@ def build_config(overrides):
         "TRANSLATION_CHUNK_SIZE": Config.TRANSLATION_CHUNK_SIZE,
         "TRANSLATION_TIMEOUT": Config.TRANSLATION_TIMEOUT,
         "TARGET_LANGUAGE": Config.TARGET_LANGUAGE,
+        "ASS_INCLUDE_SOURCE": Config.ASS_INCLUDE_SOURCE,
     }
     for key, value in overrides.items():
         if value is not None:
@@ -256,7 +257,7 @@ def main():
     if original_ass:
         print(f"Original positioned ASS: {original_ass}")
     print(f"Bilingual SRT: {bilingual_srt}")
-    print(f"Styled bilingual ASS: {bilingual_ass}")
+    print(f"Styled ASS: {bilingual_ass}")
     if translation_ass:
         print(f"Chinese/target overlay ASS (use with embedded source captions): {translation_ass}")
     return 0

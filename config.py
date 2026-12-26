@@ -90,6 +90,7 @@ def _seed_settings_from_env():
         "DEEPSEEK_BASE_URL",
         "DEEPSEEK_API_KEY",
         "TARGET_LANGUAGE",
+        "ASS_INCLUDE_SOURCE",
     }
     seeded = {}
     for key in known_keys:
@@ -247,3 +248,5 @@ class Config:
 
     # --- Languages ---
     TARGET_LANGUAGE = _get_setting(SETTINGS, "TARGET_LANGUAGE", "zh").strip().lower()
+    # Show the source text above the translation in the styled ASS.
+    ASS_INCLUDE_SOURCE = str(_get_setting(SETTINGS, "ASS_INCLUDE_SOURCE", "false"))

@@ -357,7 +357,7 @@ def write_srt(segments, output_path):
 
 DEFAULT_ASS_PLAY_RES = (1920, 1080)
 ASS_HORIZONTAL_MARGIN = 144
-ASS_VERTICAL_MARGIN = 28
+ASS_VERTICAL_MARGIN = 48
 # On-screen size of one full-width character, in pixels at 1080p. This is not
 # the ASS Fontsize: libass scales a font so that its *line height* equals
 # Fontsize, so the same number gives different glyph sizes per font (at 50,
@@ -365,6 +365,8 @@ ASS_VERTICAL_MARGIN = 28
 # _ass_font_size converts using the ratios below.
 ASS_SOURCE_GLYPH_SIZE = 32
 ASS_TRANSLATION_GLYPH_SIZE = 44
+# With no source line to share the space, the translation can be larger.
+ASS_TRANSLATION_ONLY_GLYPH_SIZE = 52
 # Line height / em, i.e. (usWinAscent + usWinDescent) / unitsPerEm.
 ASS_FONT_LINE_HEIGHTS = {
     "Noto Sans CJK JP": 1.448,
@@ -626,7 +628,76 @@ def _ass_block(text, style, play_res_x, glyph_size, spacer_size):
     )
 
 
-def write_bilingual_ass(segments, output_path, play_res=None):
+# Identifies our translation-only file: "<video>.zh.ass" is also a common name
+# for downloaded subtitles, which must not be overwritten or deleted.
+TRANSLATION_ASS_MARKER = "; Media Subtitler translation v1"
+
+
+def _is_generated_translation_ass(path):
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        return TRANSLATION_ASS_MARKER in f.read(4096)
+
+
+def _styled_ass_path(media_path, target_language, include_source):
+    """Pick the styled ASS name, setting aside a subtitle we did not create."""
+    if include_source:
+        return media_path.with_suffix(".bilingual.ass")
+    path = media_path.with_suffix(f".{target_language}.ass")
+    if path.exists() and not _is_generated_translation_ass(path):
+        number = 1
+        while True:
+            backup = media_path.with_suffix(f".{target_language}.backup{number}.ass")
+            if not backup.exists():
+                break
+            number += 1
+        path.rename(backup)
+        logging.getLogger(__name__).warning("Kept existing subtitle %s as %s", path.name, backup.name)
+    return path
+
+
+def _remove_superseded_ass(media_path, target_language, current):
+    """Drop our other styled variant so players do not offer a stale one."""
+    bilingual = media_path.with_suffix(".bilingual.ass")
+    translated = media_path.with_suffix(f".{target_language}.ass")
+    if current != bilingual:
+        bilingual.unlink(missing_ok=True)
+    elif translated.exists() and _is_generated_translation_ass(translated):
+        translated.unlink()
+
+
+def _segment_texts(segment):
+    """Return a segment's (source, translation) text."""
+    source = (segment.get("source_text") or "").strip()
+    translation = (segment.get("target_text") or "").strip()
+    if not source:
+        lines = [line.strip() for line in segment.get("text", "").splitlines()]
+        lines = [line for line in lines if line]
+        if lines:
+            source = lines[0]
+            translation = translation or "\n".join(lines[1:])
+    return source, translation
+
+
+def _translation_captions(segments):
+    """Yield (start, end, text), joining rows shown together into one caption.
+
+    ARIB splits a caption into one segment per row. As separate events libass
+    would stack them upwards from the bottom, i.e. in reverse order.
+    """
+    captions = []
+    for segment in segments:
+        _, translation = _segment_texts(segment)
+        if not translation:
+            continue
+        timing = (segment["start"], segment["end"])
+        if captions and captions[-1][:2] == timing:
+            translation = captions.pop()[2] + "\n" + translation
+        captions.append((*timing, translation))
+    return captions
+
+
+def write_bilingual_ass(segments, output_path, play_res=None, include_source=True):
+    """Write styled captions at the bottom, optionally without the source text."""
     play_res_x, play_res_y = _normalize_ass_play_res(play_res)
     source_font = ass_source_font()
     translation_font = ass_translation_font()
@@ -638,7 +709,9 @@ def write_bilingual_ass(segments, output_path, play_res=None):
     # font is ~21% of the frame height instead of the intended ~4.6%.
     scale = play_res_y / DEFAULT_ASS_PLAY_RES[1]
     source_glyph_size = ASS_SOURCE_GLYPH_SIZE * scale
-    translation_glyph_size = ASS_TRANSLATION_GLYPH_SIZE * scale
+    translation_glyph_size = scale * (
+        ASS_TRANSLATION_GLYPH_SIZE if include_source else ASS_TRANSLATION_ONLY_GLYPH_SIZE
+    )
     source_font_size = _ass_font_size(source_font, source_glyph_size)
     translation_font_size = _ass_font_size(translation_font, translation_glyph_size)
     box_padding = max(1, round(ASS_BOX_PADDING * scale))
@@ -647,8 +720,9 @@ def write_bilingual_ass(segments, output_path, play_res=None):
     line_spacer = 2 * box_padding
     block_spacer = line_spacer + max(1, round(ASS_BLOCK_GAP * scale))
 
+    marker = "" if include_source else TRANSLATION_ASS_MARKER + "\n"
     header = f"""[Script Info]
-ScriptType: v4.00+
+{marker}ScriptType: v4.00+
 WrapStyle: 0
 ScaledBorderAndShadow: yes
 PlayResX: {play_res_x}
@@ -658,29 +732,29 @@ LayoutResY: {play_res_y}
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Source,{source_font},{source_font_size},&H00F7DFA6,&H000000FF,&H70131313,&H70000000,0,0,0,0,100,100,0,0,3,{box_padding},0,8,{horizontal_margin},{horizontal_margin},{vertical_margin},1
-Style: Translation,{translation_font},{translation_font_size},&H00FFFFFF,&H000000FF,&H70131313,&H70000000,0,0,0,0,100,100,0,0,3,{box_padding},0,8,{horizontal_margin},{horizontal_margin},{vertical_margin},1
+Style: Source,{source_font},{source_font_size},&H00F7DFA6,&H000000FF,&H70131313,&H70000000,0,0,0,0,100,100,0,0,3,{box_padding},0,2,{horizontal_margin},{horizontal_margin},{vertical_margin},1
+Style: Translation,{translation_font},{translation_font_size},&H00FFFFFF,&H000000FF,&H70131313,&H70000000,0,0,0,0,100,100,0,0,3,{box_padding},0,2,{horizontal_margin},{horizontal_margin},{vertical_margin},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     with open(output_path, "w", encoding="utf-8-sig") as f:
         f.write(header)
+        if not include_source:
+            for start, end, translation in _translation_captions(segments):
+                text = _ass_block(
+                    translation, "Translation", play_res_x, translation_glyph_size, line_spacer
+                )
+                f.write(
+                    f"Dialogue: 0,{format_ass_timestamp(start)},{format_ass_timestamp(end)},"
+                    f"Translation,,{horizontal_margin},{horizontal_margin},{vertical_margin},,"
+                    f"{text}\n"
+                )
+            return
         for segment in segments:
             start = format_ass_timestamp(segment["start"])
             end = format_ass_timestamp(segment["end"])
-            source = (segment.get("source_text") or "").strip()
-            translation = (segment.get("target_text") or "").strip()
-
-            if not source:
-                lines = [line.strip() for line in segment.get("text", "").splitlines()]
-                lines = [line for line in lines if line]
-                if not lines:
-                    continue
-                source = lines[0]
-                if not translation and len(lines) > 1:
-                    translation = "\n".join(lines[1:])
-
+            source, translation = _segment_texts(segment)
             if not source:
                 continue
             text = _ass_block(source, "Source", play_res_x, source_glyph_size, line_spacer)
@@ -880,6 +954,11 @@ class SubtitlePipeline:
 
         # Languages
         self.target_language = str(config.get("TARGET_LANGUAGE", "zh")).strip().lower() or "zh"
+
+        # Whether the styled ASS shows the source text above the translation.
+        self.ass_include_source = str(
+            config.get("ASS_INCLUDE_SOURCE", False)
+        ).strip().lower() in ("1", "true", "yes", "on")
 
         # Cumulative LLM token usage for the most recent process() call.
         self.translation_usage = {
@@ -1109,9 +1188,10 @@ class SubtitlePipeline:
                 self._translation_session = None
                 self._active_cancel_event = None
         bilingual_srt = media_path.with_suffix(".bilingual.srt")
-        bilingual_ass = media_path.with_suffix(".bilingual.ass")
+        # The "bilingual_ass" result key names the styled file in either layout.
+        bilingual_ass = _styled_ass_path(media_path, target_lang, self.ass_include_source)
         translation_ass = None
-        if self._source_ass_layout:
+        if self._source_ass_layout and self.ass_include_source:
             self._source_ass_layout.write(bilingual_segments, bilingual_ass, ass_translation_font())
             translation_ass = media_path.with_suffix(".translation.ass")
             self._source_ass_layout.write(
@@ -1122,8 +1202,10 @@ class SubtitlePipeline:
                 bilingual_segments,
                 bilingual_ass,
                 play_res=detect_video_play_res(media_path),
+                include_source=self.ass_include_source,
             )
         write_srt(bilingual_segments, bilingual_srt)
+        _remove_superseded_ass(media_path, target_lang, bilingual_ass)
 
         result = {
             "source_language": source_language,

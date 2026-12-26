@@ -336,14 +336,10 @@ class TestOllamaIntegration:
         bilingual_ass = Path(result["bilingual_ass"]).read_text(encoding="utf-8-sig")
         assert "PlayResX: 640" in bilingual_ass
         assert "PlayResY: 360" in bilingual_ass
-        assert "Style: Source" in bilingual_ass
-        assert "Style: Translation" in bilingual_ass
         assert bilingual_ass.count("Dialogue: 0,") == 2
-        assert r"{\rSource}こんにちは" in bilingual_ass
-        assert r"{\rSource}これは字幕テスト" in bilingual_ass
-        # PlayResY 360: 2px box padding -> 4px line spacer + 2px block gap.
-        assert r"です\N{\fs6\alpha&HFF&\bord0}\h\N{\rTranslation}" in bilingual_ass
         assert r"{\rTranslation}" in bilingual_ass
+        # The styled captions show the translation only.
+        assert r"{\rSource}" not in bilingual_ass
 
 
 # ------------------------------------------------------------------ OpenRouter integration

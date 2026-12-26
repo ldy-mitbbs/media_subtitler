@@ -436,17 +436,43 @@ def test_process_skip_transcription_uses_existing_orig_srt(tmp_path, mocker):
     assert bilingual.name.endswith(".bilingual.srt")
     styled = Path(result["bilingual_ass"])
     assert styled.exists()
-    assert styled.name.endswith(".bilingual.ass")
+    assert styled.name.endswith(".zh.ass")
     styled_text = styled.read_text(encoding="utf-8-sig")
-    assert "Style: Source" in styled_text
-    assert "Style: Translation" in styled_text
-    assert styled_text.count("Dialogue: 0,0:00:00.00,0:00:01.00,Source") == 1
+    # The styled captions show only the translation by default.
+    assert styled_text.count("Dialogue: 0,0:00:00.00,0:00:01.00,Translation") == 1
+    assert "안녕" not in styled_text
     line = r"\N{\fs12\alpha&HFF&\bord0}\h\N"
-    block = r"\N{\fs18\alpha&HFF&\bord0}\h\N"
-    assert (
-        rf"{{\rSource}}안녕{line}{{\rSource}}먼저 갈게요{block}"
-        rf"{{\rTranslation}}你好{line}{{\rTranslation}}我先走了"
-    ) in styled_text
+    assert rf"{{\rTranslation}}你好{line}{{\rTranslation}}我先走了" in styled_text
+
+
+@pytest.mark.parametrize("include_source", [False, True])
+def test_styled_ass_name_follows_layout_and_keeps_foreign_subtitles(
+    tmp_path, mocker, include_source
+):
+    media_path = tmp_path / "clip.mp4"
+    media_path.write_bytes(b"fake")
+    media_path.with_suffix(".orig.srt").write_text(
+        "1\n00:00:00,000 --> 00:00:01,000\nはい\n\n", encoding="utf-8")
+    foreign = media_path.with_suffix(".zh.ass")
+    foreign.write_text("[Script Info]\n; fansub\n", encoding="utf-8")
+    media_path.with_suffix(".bilingual.ass").write_text("old", encoding="utf-8")
+    pipeline = SubtitlePipeline({
+        "TRANSLATION_BACKEND": "ollama", "TARGET_LANGUAGE": "zh",
+        "ASS_INCLUDE_SOURCE": include_source,
+    })
+    mocker.patch.object(pipeline, "_translate_with_recovery", return_value=[{"target": "是的"}])
+
+    for _ in range(2):  # regenerating replaces our own file, without new backups
+        result = pipeline.process(media_path, skip_transcription=True, source_language_hint="ja")
+
+    names = {p.name for p in tmp_path.glob("*.ass")}
+    if include_source:
+        assert names == {"clip.bilingual.ass", "clip.zh.ass"}
+        assert "fansub" in foreign.read_text(encoding="utf-8")
+    else:
+        assert names == {"clip.zh.ass", "clip.zh.backup1.ass"}
+        assert "fansub" in (tmp_path / "clip.zh.backup1.ass").read_text(encoding="utf-8")
+    assert "是的" in Path(result["bilingual_ass"]).read_text(encoding="utf-8-sig")
 
 
 def test_process_skip_transcription_requires_existing_orig_srt(tmp_path):
@@ -929,7 +955,11 @@ def test_arib_caption_accepts_libaribcaption_decoder(tmp_path, mocker):
 
 
     assert Path(result["original_ass"]).exists()
-    assert "AribTranslation" in Path(result["bilingual_ass"]).read_text(encoding="utf-8-sig")
+    styled = Path(result["bilingual_ass"]).read_text(encoding="utf-8-sig")
+    assert r"{\rTranslation}你好" in styled
+    assert "AribTranslation" not in styled
+    assert result["translation_ass"] is None
+
 
 def test_process_stop_after_transcription_skips_translation(tmp_path, mocker):
     media_path = tmp_path / "sample01.mp4"

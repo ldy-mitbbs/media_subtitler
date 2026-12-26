@@ -330,6 +330,7 @@ def _find_sidecar_subtitle(media_path, result=None):
         result.get("bilingual_ass"),
         result.get("bilingual_srt"),
         result.get("original_srt"),
+        str(media_path.with_suffix(f".{current_app.config.get('TARGET_LANGUAGE', 'zh')}.ass")),
         str(media_path.with_suffix(".bilingual.ass")),
         str(media_path.with_suffix(".bilingual.srt")),
         str(media_path.with_suffix(".orig.srt")),
@@ -355,11 +356,11 @@ def _open_media_with_player(media_path, subtitle_path=None):
         cmd = [mpv_path, "--sub-auto=no"]
         overlay = media_path.with_suffix(".translation.ass")
         overlay_script = Path(__file__).resolve().parents[1] / "contrib/mpv/arib-translation.lua"
-        # The bilingual ASS makes the translation the larger text. The overlay
-        # cannot shrink the embedded Japanese, so it is only a fallback.
-        has_bilingual_ass = subtitle_path and str(subtitle_path).endswith(".bilingual.ass")
+        # The styled ASS puts the translation first. The overlay cannot shrink
+        # the embedded Japanese, so it is only a fallback.
+        has_styled_ass = subtitle_path and str(subtitle_path).endswith(".ass")
         use_overlay = (
-            not has_bilingual_ass and overlay.is_file() and overlay_script.is_file()
+            not has_styled_ass and overlay.is_file() and overlay_script.is_file()
             and "; Media Subtitler ARIB translation v1" in overlay.read_text(encoding="utf-8-sig")[:8192]
         )
         if use_overlay:

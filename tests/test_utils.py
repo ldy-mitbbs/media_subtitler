@@ -120,7 +120,7 @@ class TestBilingualASS:
         styles = [line for line in content.splitlines()
                   if line.startswith(("Style: Source,", "Style: Translation,"))]
         assert len(styles) == 2
-        assert all(style.split(",")[18] == "8" for style in styles)
+        assert all(style.split(",")[18] == "2" for style in styles)
         assert all(style.split(",")[5] == "&H70131313" for style in styles)
         assert all(style.split(",")[7] == "0" for style in styles)
         assert all(style.split(",")[15:18] == ["3", "6", "0"] for style in styles)
@@ -161,7 +161,7 @@ class TestBilingualASS:
         # The font name is resolved against the host's fonts, so assert the
         # style exists rather than pinning a specific family.
         assert f"Style: Translation,{ass_translation_font()}," in content
-        assert "Source,,144,144,28,," in content
+        assert "Source,,144,144,48,," in content
         assert "接下来凉鞋和\\N{\\fs12\\alpha&HFF&\\bord0}\\h\\N{\\rTranslation}出游季节" in content
         assert long_translation not in content
 
@@ -204,6 +204,28 @@ class TestBilingualASS:
         assert dialogue.endswith(
             r"{\rSource}源\N{\fs18\alpha&HFF&\bord0}\h\N{\rTranslation}译"
         )
+
+    def test_translation_only_ass_joins_rows_shown_together(self, tmp_path):
+        path = tmp_path / "out.ass"
+        write_bilingual_ass(
+            [
+                {"start": 1.0, "end": 2.0, "source_text": "上の行", "target_text": "第一行"},
+                {"start": 1.0, "end": 2.0, "source_text": "下の行", "target_text": "第二行"},
+                {"start": 3.0, "end": 4.0, "text": "はい\n是的"},
+                {"start": 5.0, "end": 6.0, "source_text": "未翻訳", "target_text": ""},
+            ],
+            path,
+            play_res=(1920, 1080),
+            include_source=False,
+        )
+
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        dialogue = [line for line in lines if line.startswith("Dialogue:")]
+        assert len(dialogue) == 2
+        assert dialogue[0].endswith(
+            r"{\rTranslation}第一行\N{\fs12\alpha&HFF&\bord0}\h\N{\rTranslation}第二行"
+        )
+        assert dialogue[1].endswith(r"{\rTranslation}是的")
 
     def test_detect_video_play_res_reads_first_video_stream(self, monkeypatch, tmp_path):
         class Completed:

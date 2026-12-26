@@ -1,4 +1,4 @@
-"""Place ARIB captions at the top and add a translation beneath each row.
+"""Keep ARIB captions where they were broadcast, with a translation under each row.
 
 This deliberately handles static, positioned ARIB output, not arbitrary ASS
 typesetting. The bilingual file shrinks the Japanese (SOURCE_SCALE) so that the
@@ -252,14 +252,19 @@ class AribLayout:
             if len(stack) > 1:
                 stacked_groups.append(stack)
 
-        top_margin = self.height / 54
-        top_deltas = {}
-        for box in self.boxes:
-            timing = (box["start_ass"], box["end_ass"])
-            delta = top_margin - box["y"]
-            top_deltas[timing] = max(delta, top_deltas.get(timing, delta))
+        # Keep the broadcast position (usually the bottom of the frame), but
+        # lift a caption whose translation would run off the bottom edge.
+        lifts = {}
+        if include_source:
+            lowest = self.height * (1 - 1 / 27)
+            for row_id, row in enumerate(self.rows):
+                bottom = row["y"] + row["display_height"]
+                if targets[row_id]:
+                    bottom += gap + size_limits[row_id]
+                timing = (row["start_ass"], row["end_ass"])
+                lifts[timing] = max(lifts.get(timing, 0), bottom - lowest)
         row_y = [
-            row["y"] + top_deltas[(row["start_ass"], row["end_ass"])]
+            row["y"] - lifts.get((row["start_ass"], row["end_ass"]), 0)
             for row in self.rows
         ]
         for group in stacked_groups:
@@ -280,6 +285,18 @@ class AribLayout:
                     shift = min(deficit, row_y[upper_id])
                     for earlier_id in group[:lower_pos]:
                         row_y[earlier_id] -= shift
+
+        box_y = {}
+        for box in self.boxes:
+            box_y[box["event_index"]] = box["y"] - lifts.get((box["start_ass"], box["end_ass"]), 0)
+        for row_id, row in enumerate(self.rows):
+            delta = row_y[row_id] - row["y"]
+            if not delta:
+                continue
+            for box in self.boxes:
+                if (box["event_index"] in row["event_indices"]
+                        or box.get("ruby") and _annotates(box, row)):
+                    box_y[box["event_index"]] = box["y"] + delta
 
         translated = []
         placements = {}
@@ -304,7 +321,7 @@ class AribLayout:
                 if box["x"] >= target_right or box["x"] + box["width"] <= x - 1:
                     continue
                 if box["y"] >= row["y"] + source_height - 0.1:
-                    bottom = min(bottom, box["y"] - 2)
+                    bottom = min(bottom, box_y[box["event_index"]] - 2)
             room = bottom - y - 2  # reserve the translation outline
             size = min(full_size, room)
             minimum = min(row["height"] / source_scale * 0.3, self.height / 54)
@@ -332,28 +349,14 @@ class AribLayout:
             placement["text"] = placement["text"].replace(r"\q2}", rf"\fs{size:.2f}\q2}}", 1)
             translated.append("Dialogue: " + ",".join(placement.get(k, "") for k in self.event_format))
 
-        moved_events = {}
-        if include_source:
-            for box in self.boxes:
-                timing = (box["start_ass"], box["end_ass"])
-                moved_events[box["event_index"]] = box["y"] + top_deltas[timing]
-            for row_id, row in enumerate(self.rows):
-                delta = row_y[row_id] - row["y"]
-                if not delta:
-                    continue
-                event_ids = set(row["event_indices"])
-                for box in self.boxes:
-                    is_ruby = box.get("ruby") and _annotates(box, row)
-                    if box["event_index"] in event_ids or is_ruby:
-                        moved_events[box["event_index"]] = box["y"] + delta
         source_events = []
         if include_source:
             for event_id, line in enumerate(self.events):
-                if event_id in moved_events:
+                if event_id in box_y:
                     fields = line.split(":", 1)[1].strip().split(",", len(self.event_format) - 1)
                     fields[-1] = re.sub(
                         r"\\pos\((" + _NUMBER + r"),(" + _NUMBER + r")\)",
-                        lambda match: rf"\pos({match.group(1)},{moved_events[event_id]:g})",
+                        lambda match: rf"\pos({match.group(1)},{box_y[event_id]:g})",
                         fields[-1], count=1,
                     )
                     line = "Dialogue: " + ",".join(fields)
