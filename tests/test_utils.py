@@ -397,14 +397,14 @@ def test_find_media_tool_checks_common_gui_launch_paths(monkeypatch):
     monkeypatch.setattr("app.models.subtitle_pipeline.shutil.which", lambda _: None)
     monkeypatch.setattr(
         "app.models.subtitle_pipeline.Path.exists",
-        lambda self: str(self) == target,
+        lambda self: self == Path(target),
     )
     monkeypatch.setattr(
         "app.models.subtitle_pipeline.os.access",
-        lambda path, mode: str(path) == target,
+        lambda path, mode: Path(path) == Path(target),
     )
 
-    assert _find_media_tool("ffprobe") == target
+    assert _find_media_tool("ffprobe") == str(Path(target))
 
 
 def test_find_media_tool_finds_whisper_cli_in_homebrew_for_gui_launch(monkeypatch):
@@ -413,14 +413,14 @@ def test_find_media_tool_finds_whisper_cli_in_homebrew_for_gui_launch(monkeypatc
     monkeypatch.setattr("app.models.subtitle_pipeline.shutil.which", lambda _: None)
     monkeypatch.setattr(
         "app.models.subtitle_pipeline.Path.exists",
-        lambda self: str(self) == target,
+        lambda self: self == Path(target),
     )
     monkeypatch.setattr(
         "app.models.subtitle_pipeline.os.access",
-        lambda path, mode: str(path) == target,
+        lambda path, mode: Path(path) == Path(target),
     )
 
-    assert _find_media_tool("whisper-cli") == target
+    assert _find_media_tool("whisper-cli") == str(Path(target))
 
 
 # ------------------------------------------------------------------ record usage

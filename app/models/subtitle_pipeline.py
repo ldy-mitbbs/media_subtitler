@@ -2731,13 +2731,21 @@ class SubtitlePipeline:
         encodings = [
             "utf-8",
             "utf-8-sig",
-            getpreferredencoding(False) or "utf-8",
             "cp932",
             "shift_jis",
             "cp949",
             "euc-kr",
             "latin-1",
         ]
+        # Try the locale's encoding early only if it can hold CJK text. A
+        # Western one such as cp1252 decodes almost any bytes, so it would turn
+        # Japanese or Korean output into mojibake instead of failing.
+        preferred = getpreferredencoding(False) or "utf-8"
+        try:
+            "中".encode(preferred)
+            encodings.insert(2, preferred)
+        except (LookupError, UnicodeEncodeError):
+            encodings.insert(-1, preferred)
         tried = set()
 
         for encoding in encodings:
@@ -4119,7 +4127,7 @@ class SubtitleJobManager:
         for file_path in sorted(base_dir.rglob("*")):
             if file_path.is_file() and file_path.suffix.lower() in allowed_ext:
                 rel = file_path.relative_to(base_dir)
-                media_files.append(str(rel))
+                media_files.append(rel.as_posix())
         return media_files
 
     def start_job(

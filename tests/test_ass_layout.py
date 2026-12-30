@@ -13,7 +13,7 @@ from media_subtitler.ass_layout import (
 from app.models.subtitle_pipeline import SubtitlePipeline, write_srt
 
 
-HEADER = (Path(__file__).parent / "fixtures/arib-positioned.ass").read_text().split("Dialogue:")[0]
+HEADER = (Path(__file__).parent / "fixtures/arib-positioned.ass").read_text(encoding="utf-8").split("Dialogue:")[0]
 
 
 def event(text, x=118, y=389, start="0:00:01.00", end="0:00:04.00", tags=""):
@@ -22,7 +22,8 @@ def event(text, x=118, y=389, start="0:00:01.00", end="0:00:04.00", tags=""):
 
 def layout_for(tmp_path, events, height=540):
     p = tmp_path / "test.orig.ass"
-    p.write_text(HEADER.replace("PlayResY: 540", f"PlayResY: {height}") + "\n".join(events) + "\n")
+    p.write_text(HEADER.replace("PlayResY: 540", f"PlayResY: {height}") + "\n".join(events) + "\n",
+                 encoding="utf-8")
     return read_arib_ass(p)
 
 
@@ -47,7 +48,8 @@ def test_empty_caption_track_raises_distinct_empty_error(tmp_path):
     p.write_text(
         HEADER
         + "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,\n"
-        + "Dialogue: 0,0:00:01.00,0:00:05.00,Default,,0,0,0,,\n"
+        + "Dialogue: 0,0:00:01.00,0:00:05.00,Default,,0,0,0,,\n",
+        encoding="utf-8",
     )
     with pytest.raises(EmptyAribLayoutError, match="No positioned ARIB"):
         read_arib_ass(p)
@@ -219,9 +221,9 @@ def test_translation_retry_restores_rows_and_detects_edited_srt(tmp_path, mocker
     media.write_bytes(b"test")
     layout = layout_for(tmp_path, [event("はい"), event("はい", y=449)])
     source_ass = media.with_suffix(".orig.ass")
-    source_ass.write_text(source_ass.read_text().replace(
+    source_ass.write_text(source_ass.read_text(encoding="utf-8").replace(
         "[Script Info]", "[Script Info]\n" + CACHE_MARKER + "\n; Source stream index: 2"
-    ))
+    ), encoding="utf-8")
     write_srt(layout.segments(), media.with_suffix(".orig.srt"))
     pipeline = SubtitlePipeline({
         "TRANSLATION_BACKEND": "ollama", "TARGET_LANGUAGE": "zh", "ASS_INCLUDE_SOURCE": "true",

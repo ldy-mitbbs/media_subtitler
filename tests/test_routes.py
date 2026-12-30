@@ -479,15 +479,16 @@ class TestOpenJobMedia:
         )
         monkeypatch.setattr("sys.platform", "darwin")
         mocker.patch("shutil.which", return_value=None)
+        mpv_app = Path("/Applications/mpv.app/Contents/MacOS/mpv")
         original = Path.is_file
-        mocker.patch.object(Path, "is_file", lambda p: str(p) == "/Applications/mpv.app/Contents/MacOS/mpv" or original(p))
+        mocker.patch.object(Path, "is_file", lambda p: p == mpv_app or original(p))
         spawn = mocker.patch("subprocess.Popen")
 
         bilingual = media.with_suffix(".bilingual.ass")
         _open_media_with_player(media, bilingual)
 
         cmd = spawn.call_args.args[0]
-        assert cmd[0] == "/Applications/mpv.app/Contents/MacOS/mpv"
+        assert cmd[0] == str(mpv_app)
         assert f"--sub-file={bilingual}" in cmd
         assert not any("arib-translation.lua" in arg for arg in cmd)
 
@@ -495,7 +496,7 @@ class TestOpenJobMedia:
         _open_media_with_player(media, media.with_suffix(".orig.srt"))
 
         cmd = spawn.call_args.args[0]
-        assert any(arg.endswith("contrib/mpv/arib-translation.lua") for arg in cmd)
+        assert any(Path(arg).as_posix().endswith("contrib/mpv/arib-translation.lua") for arg in cmd)
         assert not any(arg.startswith("--sub-file=") for arg in cmd)
 
     def test_open_existing_media_uses_sidecar_bilingual_srt(
@@ -528,7 +529,13 @@ class TestOpenJobMedia:
         resp = client.post("/api/media/open", data={"selected_file": "../sample01.mkv"})
         assert resp.status_code == 400
 
-    def test_open_job_media_happy_path(self, client, tmp_path, mocker):
+    @pytest.mark.parametrize("platform, opener", [
+        ("linux", "subprocess.Popen"),
+        ("win32", "os.startfile"),
+    ])
+    def test_open_job_media_happy_path(
+        self, client, tmp_path, mocker, monkeypatch, platform, opener
+    ):
         from app.models.subtitle_pipeline import SubtitlePipeline
 
         video = tmp_path / "sample01.mkv"
@@ -545,12 +552,14 @@ class TestOpenJobMedia:
         )
         job_id = resp.get_json()["job_id"]
 
-        mock_popen = mocker.patch("subprocess.Popen")
+        monkeypatch.setattr("sys.platform", platform)
+        # os.startfile only exists on Windows.
+        mock_open = mocker.patch(opener, create=opener == "os.startfile")
         resp2 = client.post(f"/api/jobs/{job_id}/open")
         data = resp2.get_json()
         assert resp2.status_code == 200
         assert data["success"] is True
-        mock_popen.assert_called_once()
+        mock_open.assert_called_once()
 
     def test_open_job_media_prefers_mpv_with_clean_subtitle_options(
         self, client, tmp_path, mocker, monkeypatch

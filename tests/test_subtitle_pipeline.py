@@ -625,7 +625,7 @@ def test_arib_extraction_maps_stable_pid_even_if_probe_indices_change(tmp_path, 
     def extract(cmd, **kwargs):
         commands.append(cmd)
         Path(cmd[-1]).write_text(
-            (Path(__file__).parent / "fixtures/arib-positioned.ass").read_text(),
+            (Path(__file__).parent / "fixtures/arib-positioned.ass").read_text(encoding="utf-8"),
             encoding="utf-8",
         )
         return 0, ""
@@ -659,7 +659,7 @@ def test_arib_extraction_compensates_for_late_first_caption_packet(tmp_path, moc
     def extract(cmd, **kwargs):
         commands.append(cmd)
         Path(cmd[-1]).write_text(
-            (Path(__file__).parent / "fixtures/arib-positioned.ass").read_text(),
+            (Path(__file__).parent / "fixtures/arib-positioned.ass").read_text(encoding="utf-8"),
             encoding="utf-8",
         )
         return 0, ""
@@ -680,7 +680,7 @@ def test_sparse_arib_extraction_is_rejected_as_incomplete(tmp_path, mocker):
     mocker.patch.object(pipeline, "_ffmpeg_has_decoder", return_value=True)
 
     def extract(cmd, **kwargs):  # noqa: ARG001
-        text = (Path(__file__).parent / "fixtures/arib-positioned.ass").read_text()
+        text = (Path(__file__).parent / "fixtures/arib-positioned.ass").read_text(encoding="utf-8")
         Path(cmd[-1]).write_text(
             text.replace("0:00:00.00,0:00:01.00", "0:44:35.00,0:45:35.00"),
             encoding="utf-8",
@@ -937,7 +937,7 @@ def test_arib_caption_accepts_libaribcaption_decoder(tmp_path, mocker):
     mocker.patch("subprocess.run", side_effect=fake_run)
     def fake_ffmpeg(cmd, **kwargs):  # noqa: ARG001
         Path(cmd[-1]).write_text(
-            (Path(__file__).parent / "fixtures/arib-positioned.ass").read_text(),
+            (Path(__file__).parent / "fixtures/arib-positioned.ass").read_text(encoding="utf-8"),
             encoding="utf-8",
         )
         return 0, ""
@@ -1691,7 +1691,7 @@ def test_mlx_qwen_session_reuse_and_alignment(tmp_path, mocker):
     assert completed["transcript_source"] == "mlx-qwen3-asr"
     assert completed["asr_model"] == "Qwen/Qwen3-ASR-1.7B"
     assert Path(completed["bilingual_ass"]).is_file()
-    assert "你好" in Path(completed["bilingual_srt"]).read_text()
+    assert "你好" in Path(completed["bilingual_srt"]).read_text(encoding="utf-8")
     result.truncated = True
     with pytest.raises(RuntimeError, match="truncated"):
         pipeline._transcribe(tmp_path / "clip.mp4", "mlx-qwen3-asr")
