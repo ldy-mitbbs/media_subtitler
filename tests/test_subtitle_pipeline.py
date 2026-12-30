@@ -439,25 +439,40 @@ def test_process_skip_transcription_uses_existing_orig_srt(tmp_path, mocker):
     assert bilingual.name.endswith(".bilingual.srt")
     styled = Path(result["bilingual_ass"])
     assert styled.exists()
-    assert styled.name.endswith(".zh.ass")
-    styled_text = styled.read_text(encoding="utf-8-sig")
-    # The styled captions show only the translation by default.
-    assert styled_text.count("Dialogue: 0,0:00:00.00,0:00:01.00,Translation") == 1
-    assert "안녕" not in styled_text
-    line = r"\N{\fs12\alpha&HFF&\bord0}\h\N"
-    assert rf"{{\rTranslation}}你好{line}{{\rTranslation}}我先走了" in styled_text
+    assert styled.name.endswith(".zh.srt")
+    # The playback subtitle holds only the translation by default.
+    assert styled.read_text(encoding="utf-8") == (
+        "0000001\n00:00:00,000 --> 00:00:01,000\n你好\n我先走了\n\n")
+
+
+def test_regenerating_removes_our_older_translation_ass(tmp_path, mocker):
+    media_path = tmp_path / "clip.mp4"
+    media_path.write_bytes(b"fake")
+    media_path.with_suffix(".orig.srt").write_text(
+        "1\n00:00:00,000 --> 00:00:01,000\nはい\n\n", encoding="utf-8")
+    old = media_path.with_suffix(".zh.ass")
+    old.write_text("[Script Info]\n; Media Subtitler translation v1\n", encoding="utf-8-sig")
+    pipeline = SubtitlePipeline({"TRANSLATION_BACKEND": "ollama", "TARGET_LANGUAGE": "zh"})
+    mocker.patch.object(pipeline, "_translate_with_recovery", return_value=[{"target": "是的"}])
+
+    pipeline.process(media_path, skip_transcription=True, source_language_hint="ja")
+
+    assert not old.exists()
+    assert media_path.with_suffix(".zh.srt").exists()
 
 
 @pytest.mark.parametrize("include_source", [False, True])
-def test_styled_ass_name_follows_layout_and_keeps_foreign_subtitles(
+def test_playback_name_follows_layout_and_keeps_foreign_subtitles(
     tmp_path, mocker, include_source
 ):
     media_path = tmp_path / "clip.mp4"
     media_path.write_bytes(b"fake")
     media_path.with_suffix(".orig.srt").write_text(
         "1\n00:00:00,000 --> 00:00:01,000\nはい\n\n", encoding="utf-8")
-    foreign = media_path.with_suffix(".zh.ass")
-    foreign.write_text("[Script Info]\n; fansub\n", encoding="utf-8")
+    foreign = media_path.with_suffix(".zh.srt")
+    foreign.write_text("1\n00:00:00,000 --> 00:00:01,000\nfansub\n", encoding="utf-8")
+    foreign_ass = media_path.with_suffix(".zh.ass")
+    foreign_ass.write_text("[Script Info]\n; fansub\n", encoding="utf-8")
     media_path.with_suffix(".bilingual.ass").write_text("old", encoding="utf-8")
     pipeline = SubtitlePipeline({
         "TRANSLATION_BACKEND": "ollama", "TARGET_LANGUAGE": "zh",
@@ -468,13 +483,15 @@ def test_styled_ass_name_follows_layout_and_keeps_foreign_subtitles(
     for _ in range(2):  # regenerating replaces our own file, without new backups
         result = pipeline.process(media_path, skip_transcription=True, source_language_hint="ja")
 
-    names = {p.name for p in tmp_path.glob("*.ass")}
+    names = {p.name for p in tmp_path.iterdir()} - {
+        "clip.mp4", "clip.orig.srt", "clip.bilingual.srt"}
     if include_source:
-        assert names == {"clip.bilingual.ass", "clip.zh.ass"}
+        assert names == {"clip.bilingual.ass", "clip.zh.ass", "clip.zh.srt"}
         assert "fansub" in foreign.read_text(encoding="utf-8")
     else:
-        assert names == {"clip.zh.ass", "clip.zh.backup1.ass"}
-        assert "fansub" in (tmp_path / "clip.zh.backup1.ass").read_text(encoding="utf-8")
+        assert names == {"clip.zh.srt", "clip.zh.backup1.srt", "clip.zh.ass"}
+        assert "fansub" in (tmp_path / "clip.zh.backup1.srt").read_text(encoding="utf-8")
+    assert "fansub" in foreign_ass.read_text(encoding="utf-8")
     assert "是的" in Path(result["bilingual_ass"]).read_text(encoding="utf-8-sig")
 
 
@@ -958,9 +975,8 @@ def test_arib_caption_accepts_libaribcaption_decoder(tmp_path, mocker):
 
 
     assert Path(result["original_ass"]).exists()
-    styled = Path(result["bilingual_ass"]).read_text(encoding="utf-8-sig")
-    assert r"{\rTranslation}你好" in styled
-    assert "AribTranslation" not in styled
+    assert result["bilingual_ass"].endswith(".zh.srt")
+    assert "你好" in Path(result["bilingual_ass"]).read_text(encoding="utf-8")
     assert result["translation_ass"] is None
 
 

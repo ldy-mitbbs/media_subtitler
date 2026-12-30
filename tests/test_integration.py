@@ -261,7 +261,7 @@ class TestOllamaIntegration:
         """CI 必须使用能解 ARIB 字幕的 ffmpeg 构建。"""
         assert SubtitlePipeline._ffmpeg_has_arib_caption_decoder()
 
-    def test_ollama_process_embedded_subtitles_writes_bilingual_ass(
+    def test_ollama_process_embedded_subtitles_writes_translation_srt(
         self, tmp_path, ollama_model
     ):
         """真实内嵌字幕抽取 + 本地 LLM 翻译 + 双语 ASS 输出烟测。"""
@@ -333,13 +333,10 @@ class TestOllamaIntegration:
         assert "こんにちは" in bilingual_srt
         assert "これは字幕テストです" in bilingual_srt
 
-        bilingual_ass = Path(result["bilingual_ass"]).read_text(encoding="utf-8-sig")
-        assert "PlayResX: 640" in bilingual_ass
-        assert "PlayResY: 360" in bilingual_ass
-        assert bilingual_ass.count("Dialogue: 0,") == 2
-        assert r"{\rTranslation}" in bilingual_ass
-        # The styled captions show the translation only.
-        assert r"{\rSource}" not in bilingual_ass
+        # The playback subtitle is a plain SRT with only the translation.
+        assert result["bilingual_ass"].endswith(".zh.srt")
+        translation = Path(result["bilingual_ass"]).read_text(encoding="utf-8")
+        assert translation.count(" --> ") == 2
 
 
 # ------------------------------------------------------------------ OpenRouter integration

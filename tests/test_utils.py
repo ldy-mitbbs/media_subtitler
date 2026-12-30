@@ -17,7 +17,9 @@ from app.models.subtitle_pipeline import (
     language_display_name,
     parse_srt_timestamp,
     read_srt,
+    is_generated_translation,
     write_bilingual_ass,
+    write_translation_srt,
     ass_source_font,
     ass_translation_font,
     write_srt,
@@ -195,14 +197,6 @@ class TestBilingualASS:
         assert ass_source_font() == "Hiragino Sans W3"
         assert ass_translation_font() == "Hiragino Sans GB W3"
 
-    def test_translation_only_ass_uses_larger_text(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(
-            "app.models.subtitle_pipeline.ass_translation_font", lambda: "Hiragino Sans GB W3")
-        path = tmp_path / "out.ass"
-        write_bilingual_ass([], path, play_res=(1920, 1080), include_source=False)
-
-        assert "Style: Translation,Hiragino Sans GB W3,79," in path.read_text(encoding="utf-8-sig")
-
     def test_write_bilingual_ass_spaces_lines_so_padded_boxes_do_not_overlap(self, tmp_path):
         # BorderStyle=3 boxes extend Outline px past every line, so libass
         # overlaps adjacent lines' boxes by 2x padding unless we add space.
@@ -222,9 +216,9 @@ class TestBilingualASS:
             r"{\rSource}源\N{\fs18\alpha&HFF&\bord0}\h\N{\rTranslation}译"
         )
 
-    def test_translation_only_ass_joins_rows_shown_together(self, tmp_path):
-        path = tmp_path / "out.ass"
-        write_bilingual_ass(
+    def test_translation_srt_joins_rows_shown_together(self, tmp_path):
+        path = tmp_path / "out.zh.srt"
+        write_translation_srt(
             [
                 {"start": 1.0, "end": 2.0, "source_text": "上の行", "target_text": "第一行"},
                 {"start": 1.0, "end": 2.0, "source_text": "下の行", "target_text": "第二行"},
@@ -232,17 +226,30 @@ class TestBilingualASS:
                 {"start": 5.0, "end": 6.0, "source_text": "未翻訳", "target_text": ""},
             ],
             path,
-            play_res=(1920, 1080),
-            include_source=False,
         )
 
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
-        dialogue = [line for line in lines if line.startswith("Dialogue:")]
-        assert len(dialogue) == 2
-        assert dialogue[0].endswith(
-            r"{\rTranslation}第一行\N{\fs12\alpha&HFF&\bord0}\h\N{\rTranslation}第二行"
+        assert path.read_text(encoding="utf-8") == (
+            "0000001\n00:00:01,000 --> 00:00:02,000\n第一行\n第二行\n\n"
+            "2\n00:00:03,000 --> 00:00:04,000\n是的\n\n"
         )
-        assert dialogue[1].endswith(r"{\rTranslation}是的")
+        assert is_generated_translation(path)
+        assert [s["text"] for s in read_srt(path)] == ["第一行\n第二行", "是的"]
+
+    def test_translation_srt_splits_long_rows_at_punctuation(self, tmp_path):
+        path = tmp_path / "out.zh.srt"
+        text = "深町君真是的，比起我这样的女孩子，倒对花花草草更感兴趣"
+        write_translation_srt([{"start": 1.0, "end": 2.0, "source_text": "x", "target_text": text}], path)
+        assert read_srt(path)[0]["text"] == "深町君真是的，比起我这样的女孩子，\n倒对花花草草更感兴趣"
+
+        text = "没有任何标点符号的一句非常非常长的译文也必须分成长度差不多的两行才行"
+        write_translation_srt([{"start": 1.0, "end": 2.0, "source_text": "x", "target_text": text}], path)
+        rows = read_srt(path)[0]["text"].split("\n")
+        assert "".join(rows) == text and abs(len(rows[0]) - len(rows[1])) <= 1
+
+    def test_downloaded_srt_is_not_ours(self, tmp_path):
+        path = tmp_path / "out.zh.srt"
+        path.write_text("1\n00:00:01,000 --> 00:00:02,000\n你好\n", encoding="utf-8")
+        assert not is_generated_translation(path)
 
     def test_detect_video_play_res_reads_first_video_stream(self, monkeypatch, tmp_path):
         class Completed:

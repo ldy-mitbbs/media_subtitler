@@ -19,7 +19,7 @@ from flask import (
 )
 
 from app.models.cost_estimator import estimate_cost, estimate_tokens
-from app.models.subtitle_pipeline import LANGUAGE_NAMES, SubtitleJobManager
+from app.models.subtitle_pipeline import LANGUAGE_NAMES, SubtitleJobManager, ass_translation_font
 from config import save_settings
 
 
@@ -330,6 +330,7 @@ def _find_sidecar_subtitle(media_path, result=None):
         result.get("bilingual_ass"),
         result.get("bilingual_srt"),
         result.get("original_srt"),
+        str(media_path.with_suffix(f".{current_app.config.get('TARGET_LANGUAGE', 'zh')}.srt")),
         str(media_path.with_suffix(f".{current_app.config.get('TARGET_LANGUAGE', 'zh')}.ass")),
         str(media_path.with_suffix(".bilingual.ass")),
         str(media_path.with_suffix(".bilingual.srt")),
@@ -356,11 +357,12 @@ def _open_media_with_player(media_path, subtitle_path=None):
         cmd = [mpv_path, "--sub-auto=no"]
         overlay = media_path.with_suffix(".translation.ass")
         overlay_script = Path(__file__).resolve().parents[1] / "contrib/mpv/arib-translation.lua"
-        # The styled ASS puts the translation first. The overlay cannot shrink
-        # the embedded Japanese, so it is only a fallback.
-        has_styled_ass = subtitle_path and str(subtitle_path).endswith(".ass")
+        # The overlay cannot shrink the embedded Japanese, so it is only a
+        # fallback for when there is no file made for playback.
+        has_playback_file = subtitle_path and not str(subtitle_path).endswith(
+            (".bilingual.srt", ".orig.srt"))
         use_overlay = (
-            not has_styled_ass and overlay.is_file() and overlay_script.is_file()
+            not has_playback_file and overlay.is_file() and overlay_script.is_file()
             and "; Media Subtitler ARIB translation v1" in overlay.read_text(encoding="utf-8-sig")[:8192]
         )
         if use_overlay:
@@ -368,6 +370,9 @@ def _open_media_with_player(media_path, subtitle_path=None):
             cmd.append(f"--script={overlay_script}")
         elif subtitle_path:
             cmd.append(f"--sub-file={subtitle_path}")
+            if str(subtitle_path).endswith(".srt"):
+                # mpv's default font mixes Japanese and Chinese glyphs.
+                cmd.append(f"--sub-font={ass_translation_font()}")
         cmd.append(str(media_path))
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     elif sys.platform == "darwin":

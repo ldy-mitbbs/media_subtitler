@@ -759,7 +759,7 @@
         ['bilingual', '下载双语 SRT'],
       ];
       if (r.bilingual_ass) {
-        links.push(['styled', '下载样式 ASS']);
+        links.push(['styled', r.bilingual_ass.endsWith('.srt') ? '下载译文 SRT' : '下载样式 ASS']);
       }
       for (const [kind, label] of links) {
         const a = document.createElement('a');

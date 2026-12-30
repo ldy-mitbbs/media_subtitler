@@ -8,7 +8,8 @@
 
 - `<media>.orig.srt`：Whisper 识别出的原始语言字幕
 - `<media>.bilingual.srt`：双语字幕（原始语言 + 目标语言翻译，逐条显示）
-- `<media>.bilingual.ass`：带样式的双语字幕（原文和译文使用不同字体/颜色）
+- `<media>.zh.srt`：只有译文的播放字幕（默认）
+- `<media>.bilingual.ass`：带样式的双语字幕（原文和译文使用不同字体/颜色），`ASS_INCLUDE_SOURCE` 为 `true` 时代替 `.zh.srt`
 
 虽然架构上支持任意源语言和目标语言，但本项目**开发并实际测试的主要场景**是：
 - 源语言：**日语**（`ja`）、**韩语**（`ko`）
@@ -284,7 +285,7 @@ GET /api/jobs/<id>/download/original|bilingual|styled  # 下载字幕
 - 翻译错误时可以通过原文校对
 - 播放器/字幕工作流通常需要双语版本
 
-同时会生成 `.bilingual.ass`，用于支持 ASS/SSA 的播放器按样式区分原文和译文。
+`ASS_INCLUDE_SOURCE` 为 `true` 时会生成 `.bilingual.ass`，用于支持 ASS/SSA 的播放器按样式区分原文和译文。
 
 ### 5.4 为什么翻译 prompt 强调"媒体对白"？
 
